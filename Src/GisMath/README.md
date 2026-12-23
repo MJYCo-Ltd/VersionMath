@@ -1,0 +1,63 @@
+# GisMath · 地理坐标与测地计算
+
+已知地面站经纬高，要算它的地固位置、卫星相对它的方位和仰角，或两站之间沿地表的距离，都可以从 [GisMath.h](../../Inc/GisMath/GisMath.h) 进入。公开函数和枚举位于 `GisMath` 命名空间，库的导出宏定义在 [GisMath_Global.h](../../Inc/GisMath/GisMath_Global.h)。
+
+[项目总览](../../README.md) · [构建与第三方来源](../Readme.txt) · [工程文件](GisMath.pro)
+
+## 按问题选择接口
+
+| 问题 | 公开函数 | 输入与结果 |
+| --- | --- | --- |
+| 经纬高和地固直角坐标如何互转 | `LBH2XYZ`、`XYZ2LBH` | 经度、纬度用弧度，高度和 XYZ 用米。标量处理一个点，`Math::CVector` 重载每三个分量处理一个点。 |
+| 如何把方向转到站心坐标系 | `GLOBAL2LOCAL`、`LOCAL2GLOBAL` | 根据站点经纬度生成旋转矩阵，或直接转换一组向量。局部三个轴依次为东、北、天（ENU）。 |
+| 已知两点，如何求视线方向和直线距离 | `CalAzElGeo`、`CalAzElXYZ` | 分别接收两组经纬高或两组地固 XYZ。方位从北向东量，仰角相对当地水平面，距离为米。 |
+| 已知方向和直线距离，终点在哪里 | `GeoCalEndGeo`、`XYZCalEndXYZ` | 给定起点、方位、仰角和距离，按输入坐标类型返回终点。带滚转角的地理坐标重载另见下文。 |
+| 已知沿椭球面的距离和起始方位，终点在哪里 | `CalBaiser` | 输入经纬度、方位角和距离，返回终点经纬度。角用弧度，距离用米。 |
+| 两点沿地表相距多远 | `CalBaiserF`、`CalArcLen` | 前者给出起点方位、到达终点时的前进方位和距离。后者只取距离，支持 `M`、`KM`、`NMI`。 |
+| 多边形围成的面积是多少 | `CalclutaGeoArea` | 按 **经度、纬度交替排列，单位为度**。返回面积绝对值，支持 `Msqu` 和 `KMsqu`，不足三个点返回 `-1`。 |
+| 视线能否与地球相交 | `CalLineInterEarth`、`CalLineInterEllipsoid` | 输入三维起点和非零方向。前者取当前椭球，后者显式传入赤道半径和极半径。 |
+| 如何应用地图坐标偏移 | `WGS842GJC02` | 使用度，按实现中的固定公式原地给经纬度加偏移。此函数不读取当前椭球，也没有适用区域检查。 |
+
+**选择距离时先确定路径。** 地面两点沿椭球面的距离用 `CalArcLen`。从天线到卫星的空间斜距用 `CalAzElXYZ` 或 `CalAzElGeo`。这两种距离即使端点相同也通常不相等。
+
+## 源码如何组织
+
+| 文件 | 职责和调用关系 |
+| --- | --- |
+| [GisMath_Common.cpp](Src/GisMath_Common.cpp) 和 [私有头文件](Inc/GisMath_Common.h) | `InitGis` 选择椭球，`CheckInit` 在首次使用时补上默认值。射线求交在这里解二次方程。 |
+| [GisMath_Geographic.cpp](Src/GisMath_Geographic.cpp) | 经纬高与 XYZ 转换调用 [Math](../Math/README.md) 提供的 SOFA 函数。批量接口逐点复用标量实现。测地线和多边形面积调用随库编译的 [GeographicLib C](Src/geodesic.c)。 |
+| [GisMath_Transform.cpp](Src/GisMath_Transform.cpp) | 构造站心坐标系，组合局部姿态、偏移和视线运算。使用 Math 的矩阵、向量、极坐标和方位仰角函数。 |
+
+### 椭球参数从哪里来
+
+`InitGis` 将半长轴 `a` 和扁率 `f` 传入 `geod_init`，保存在进程共享的 `PJ_GEOD` 中。`iauGd2gce` 和 `iauGc2gde` 读取同一组 `a、f`，地球求交读取 `a、b`，测地线和面积直接使用整个对象。调用方应在并行计算开始前选好椭球，并协调运行中的切换。
+
+| 枚举 | 参数来源 |
+| --- | --- |
+| `WGS_84`、`GRS_80`、`WGS_72` | SOFA 的 `iauEform`。首次使用和未知枚举默认选 WGS84。 |
+| `BJ_54` | 半长轴 6,378,245 米，扁率 1/298.3。 |
+| `CGCS_2000` | 当前实现沿用 GRS80 参数。 |
+
+后两种是工程自己的编号。直接将 4 或 5 传入 `iauEform` 会失败。切换椭球仅改变几何参数，跨大地基准的位置转换还需要相应的基准转换参数。
+
+### 从卫星位置求站心方向
+
+假设地面站与卫星位置都已在同一地固系中，直接调用 `CalAzElXYZ` 即可。需要自行复用矩阵时，按下面的顺序计算。
+
+1. 用 `XYZ2LBH` 得到站点经纬度，再用 `GLOBAL2LOCAL` 构造旋转矩阵。
+2. 用卫星位置减去站点位置，得到地固系中的相对向量。旋转矩阵本身不做原点平移。
+3. 按 `vENU = R * (rSatellite - rStation)` 计算东、北、天三个分量，其中 `R` 是第一步得到的矩阵。`CVecMat::AzEl` 给出方位和仰角，向量长度就是斜距。
+
+[地面站可见性判断](../SatelliteToolKit/Src/SatelliteToolKit_Visible.cpp) 使用这条路径。如果起点是 TLE 传播得到的 TEME 坐标，先用 [Satellite 的坐标变换](../Satellite/README.md) 转到地固系。
+
+### 有姿态的局部偏移
+
+`GeoCalEndGeo` 和 `CalAzElGeo` 的带滚转角重载处理三轴偏移。正算先按 `R_z(azim) R_x(-elev) R_y(-roll)` 旋转偏移，再转到地固系并加上站点位置。反算先求两点地固坐标差，再用 `GLOBAL2LOCAL` 和姿态矩阵的转置还原偏移。零姿态下，输入东向 100 米应还原为局部向量 `(100, 0, 0)`。
+
+## 使用边界
+
+- 批量坐标转换要求非空且分量数为 3 的倍数，调用方应检查布尔返回值。带姿态的偏移重载转换失败时返回 `-1`。部分旧的 `int` 接口固定返回 `0`，不能靠返回值发现所有非法输入。
+- `CalBaiserF` 的第二个方位遵循 [geod_inverse](Inc/geodesic.h) 的终点前进方向。需要从终点指向起点的方位时，可交换起终点后读取第一个方位。
+- 射线求交主要用于从椭球外部向地面投射。起点在椭球内部时，当前选根逻辑可能取到反方向的交点。判断两点间的遮挡还要比较交点距离与线段长度，见 [InsertEllipseEarth](../SatelliteToolKit/Src/SatelliteToolKitCommon.cpp)。
+
+[回归测试](../TestSTK/Src/Regression.cpp) 中的 `GisRegression` 覆盖五种椭球、批量坐标、赤道弧长、极轴和测地线正反算，`GisOffsetRegression` 覆盖零姿态与非零姿态的偏移往返。

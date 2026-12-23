@@ -13,12 +13,6 @@ struct TimeElev
     double dMJDTime;
 };
 
-struct STK_Point
-{
-    double dX;
-    double dY;
-};
-
 using namespace std;
 using namespace Math;
 
@@ -92,24 +86,6 @@ CMatrix CalRotateMatrix(const Pos& satPRY, RotateType eRotate);
  * @return
  */
 double CalSolarAltitude(double dMJD, const Pos& gruondStationGeo);
-
-/**
- * @brief 计算二维向量的叉乘
- * @param rP1
- * @param rP2
- * @param rP
- * @return
- */
-double CalCross(const STK_Point& rP1, const STK_Point& rP2, const STK_Point& rP);
-
-/**
- * @brief 计算射线和椭球相交
- * @param pt           射线的起始点
- * @param stDir        射线的方向
- * @param rInsertPos   射线与椭球的交点
- * @return 相交返回true不相交返回false
- */
-bool CalLineInterEllipsoid(const Pos& pt,const Pos& stDir,Pos& rInsertPos);
 
 /**
  * @brief 是否相交

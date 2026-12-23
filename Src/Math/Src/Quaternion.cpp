@@ -2,6 +2,8 @@
 #include <limits>
 #include <Math/VecMat.h>
 #include <Math/Quaternion.h>
+#include <sofa.h>
+#include "../Inc/VectorMatrix3.h"
 using namespace std;
 using namespace Math;
 
@@ -467,25 +469,13 @@ bool CQuaternion::Translate(const CVector &vIn, CVector &vOut)
             m_bNeedInitCoefficient = false;
         }
 
-        unsigned int nCount = vIn.Size() / 3;
-        double dvX,dvY,dvZ;
+        double matrix[3][3] = {
+            {m_dX1,m_dY1,m_dZ1},
+            {m_dX2,m_dY2,m_dZ2},
+            {m_dX3,m_dY3,m_dZ3}
+        };
 
-        /// 如果输出大小不足以存储则扩展空间
-        if(vOut.Size() < nCount*3)
-        {
-            vOut.Resize(nCount*3);
-        }
-
-        for(unsigned int i=0,j=0;i<nCount;++i,j+=3)
-        {
-            dvX = vIn(j);
-            dvY = vIn(j+1);
-            dvZ = vIn(j+2);
-            vOut(j)   = m_dX1*dvX + m_dY1*dvY + m_dZ1*dvZ;
-            vOut(j+1) = m_dX2*dvX + m_dY2*dvY + m_dZ2*dvZ;
-            vOut(j+2) = m_dX3*dvX + m_dY3*dvY + m_dZ3*dvZ;
-        }
-
+        Detail::TransformVectors3(matrix,vIn,vOut);
         return(true);
     }
     else
@@ -559,12 +549,15 @@ CVector operator * (const CQuaternion& q,const CVector& v)
            dqZ = q.GetZ(),
            dqS = q.GetS();
 
-    double dvX = v.GetX(),
-           dvY = v.GetY(),
-           dvZ = v.GetZ();
-    return CVector( (1.0 - 2.0*(dqY*dqY+dqZ*dqZ))*dvX + 2.0*(dqX*dqY+dqZ*dqS)*dvY + 2.0*(dqX*dqZ-dqY*dqS)*dvZ,
-                        2.0*(dqX*dqY-dqZ*dqS)*dvX + (1.0 - 2.0*(dqX*dqX+dqZ*dqZ))*dvY + 2.0*(dqY*dqZ+dqX*dqS)*dvZ,
-                        2.0*(dqX*dqZ+dqY*dqS)*dvX + 2.0*(dqY*dqZ-dqX*dqS)*dvY + (1.0 - 2.0*(dqX*dqX+dqY*dqY))*dvZ);
+    // Keep the raw quaternion coefficients: GetMatrix() would normalize q.
+    double matrix[3][3] = {
+        {1.0 - 2.0*(dqY*dqY+dqZ*dqZ), 2.0*(dqX*dqY+dqZ*dqS), 2.0*(dqX*dqZ-dqY*dqS)},
+        {2.0*(dqX*dqY-dqZ*dqS), 1.0 - 2.0*(dqX*dqX+dqZ*dqZ), 2.0*(dqY*dqZ+dqX*dqS)},
+        {2.0*(dqX*dqZ+dqY*dqS), 2.0*(dqY*dqZ-dqX*dqS), 1.0 - 2.0*(dqX*dqX+dqY*dqY)}
+    };
+    double p[3] = {v.GetX(),v.GetY(),v.GetZ()}, product[3];
+    iauRxp(matrix,p,product);
+    return CVector(product,3);
 }
 
 CQuaternion Inv(const CQuaternion& rOther)

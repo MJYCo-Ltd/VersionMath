@@ -33,10 +33,8 @@ bool IsVisible(const Pos& satECFPos, const Pos& station3D, double dVisibleAngle)
 /// 判断两个星是否可见
 bool IsVisible(const PV& satECIPV, const PV& satoTherECIPV, double dConeAngle)
 {
-//    if(InsertEarth(satECIPV.stP,satoTherECIPV.stP))
-//    {
-//        return(false);
-//    }
+    if (InsertEllipseEarth(satECIPV.stP,satoTherECIPV.stP))
+        return false;
 
     CMatrix tmpMatrix = CalSatMatrix(satECIPV);
     /// 构建卫星本体到全局的转换矩阵
@@ -45,17 +43,7 @@ bool IsVisible(const PV& satECIPV, const PV& satoTherECIPV, double dConeAngle)
     CVector StationPos(satoTherECIPV.stP.dX,satoTherECIPV.stP.dY,satoTherECIPV.stP.dZ);
     CVector vGlobal = StationPos - Pos;
 
-    CVector vInsertEarth(3);
     double dLength = vGlobal.Length();
-    double dInsertLength;
-    if(GisMath::CalLineInterEarth(Pos,vGlobal,vInsertEarth))
-    {
-        dInsertLength = (vInsertEarth-Pos).Length();
-        if(dInsertLength < dLength)
-        {
-            return(false);
-        }
-    }
     /// 将全局的坐标转成局部坐标
     CVector vInsert = tmpMatrix * vGlobal;
 

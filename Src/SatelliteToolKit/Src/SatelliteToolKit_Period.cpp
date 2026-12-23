@@ -1,6 +1,9 @@
 #include <cmath>
 #include <iomanip>
 #include <float.h>
+#include <algorithm>
+#include <limits>
+#include <utility>
 
 #include <VersionMathCommon.h>
 #include <Math/VecMat.h>
@@ -11,6 +14,7 @@
 #include <Satellite/Kepler.h>
 #include <SatelliteToolKit/SatelliteToolKit.h>
 #include "../Inc/SatelliteToolKitCommon.h"
+#include "../Inc/OrbitSampling.h"
 
 using namespace Aerospace;
 using namespace Math;
@@ -18,8 +22,7 @@ using namespace Satellite;
 
 double CalSolarAltitude(const BJTime& BJTime,const Pos&  stPos)
 {
-    CDate bjTime(BJTime.nYear,BJTime.uMonth,BJTime.uDay
-                 ,BJTime.uHour,BJTime.uMinute,static_cast<double>(BJTime.uSecond)+BJTime.uMSecond*1e-3);
+    CDate bjTime = SatelliteToolKitDetail::ToDate(BJTime);
 
     return(CalSolarAltitude(bjTime.GetMJD(),stPos));
 }
@@ -63,739 +66,240 @@ vector<Period> SolarAltitude(const BJTime& stStartTime, const BJTime& stEndTime,
     return(vResult);
 }
 
-struct bestPoint
-{
-    double dEnterTime;
-    double dOutTime;
-    bool    bIsTowPos;
-};
-
-struct minAngle
-{
-    double dTime;
-    double dAngle;
-};
-
-typedef bool (*pFun)(const PV& satECFPV, const Pos& station3DPos, const Pos& satPRY,
-                     double dVisibleHAngle, double dVisibleVAngle, RotateType eRotate);
-
-typedef bool (*pJudgeFun)(const double& dVisibleHAngle, const double& dVisibleVAngle, const double& dAngle, const CVector& vInsert);
-/// 地面站
+/// Historical contract: ground longitude/latitude are degrees; output calendars are UTC.
 vector<Period> VisiblePeriod(const BJTime& stStartTime,
                              const BJTime& stEndTime,
                              const Satellite_Element& stSatElement,
-                             const Pos&   stPos,
-                             RotateType emRotate,
-                             const Pos& satPRY,
-                             double  dHAngle,
-                             double  dVAngle,
+                             const Pos& stPos, RotateType emRotate,
+                             const Pos& satPRY, double dHAngle, double dVAngle,
                              ShapeType emType)
 {
-    pFun CallFun;
-    pJudgeFun CallJudge;
+    typedef bool (*Judge)(const double&,const double&,const double&,const CVector&);
+    Judge judge;
     switch (emType)
     {
-    case eEllipse:
-        CallFun = EllipseVisible;
-        CallJudge = EllipseVisible;
-        break;
-    case eRectangle:
-        CallFun = RectangleVisible;
-        CallJudge = RectangleVisible;
-        break;
+    case eEllipse: judge = EllipseVisible; break;
+    case eRectangle: judge = RectangleVisible; break;
+    default: return {};
     }
+    double start, end;
+    if (!JudgeTimeValid(stStartTime,stEndTime,start,end))
+        return {};
+    CSGP4 orbit(stSatElement.stTLE.sLine1,stSatElement.stTLE.sLine2);
+    if (!orbit)
+        return {};
+    const CVector elements = orbit.ClassicalElements();
+    if (elements.Size() != 6)
+        return {};
+    const double step = CKepler::T(elements(0),GM_Earth)*SECDAY/360.0;
+    if (!std::isfinite(step) || step <= 0.0)
+        return {};
+    CVector ground(3);
+    if (!GisMath::LBH2XYZ(stPos.dX*DD2R,stPos.dY*DD2R,0,ground(0),ground(1),ground(2)))
+        return {};
+    const Pos groundPV = {ground(0),ground(1),ground(2)};
+    const double tolerance = SECDAY*1e-3;
 
-    vector<Period> vResult;
-
-    double dMJDStart,dMJDEnd;
-
-    /// 判断开始时间和结束时间
-    if(!JudgeTimeValid(stStartTime,stEndTime,dMJDStart,dMJDEnd))
-    {
-        return(vResult);
-    }
-
-    CVector vKepler;
-//    switch(stSatElement.elemType)
-//    {
-//    case SAT_TLE:
-//    {
-        CSGP4 tmpSGP4(stSatElement.stTLE.sLine1,stSatElement.stTLE.sLine2);
-        if(!tmpSGP4)
-        {
-            return(vResult);
-        }
-
-        vKepler = tmpSGP4.ClassicalElements();
-
-        if(!vKepler)
-        {
-            return(vResult);
-        }
-//    }
-//        break;
-//    case SAT_TWOBODY:
-//        break;
-//    }
-
-
-
-    double dT = CKepler::T(vKepler(0), GM_Earth) * SECDAY;
-
-    CVector vGround3D(3);
-    GisMath::LBH2XYZ(stPos.dX*DD2R,stPos.dY*DD2R,0,vGround3D(0),vGround3D(1),vGround3D(2));
-
-    /// 计算步长
-    double dStep = dT/360.;
-
-    double dMJDStep = dStep,
-            dMJDCal = dMJDStart;
-
-    double dSpace = dMJDEnd - dMJDStart;
-    long long nTimeLenMs = dSpace * DAYSEC * 1000;
-
-    long long nStepMs = dStep * 1000 * DAYSEC;
-    long long nCount = nTimeLenMs / nStepMs;
-
-    CVector vTEME(6),vSatPos(3),vTEMEGround(3),vCenter(0,0,1);
-
-    vector<bestPoint> vBestPos;
-    vector<minAngle>    vMinAngle;
-    int nReserveCount = dSpace / dT * 1.5;
-    vBestPos.reserve(nReserveCount);
-    vMinAngle.reserve(nReserveCount);
-    minAngle tmpMinAngle;
-
-    double dCosAngle,dDot,dLength,dMinAngle(DBL_MAX);
-    bool   bEntered(false),bCalRotate(false),bBiger(false),bCanPush(false);
-
-    CMatrix matRotate;
-
-    bestPoint tmpBestPos;
-
-    /// 如果姿态角没有设置
-    if(fabs(satPRY.dX) < DF_ZERO && fabs(satPRY.dY) < DF_ZERO
-            && fabs(satPRY.dZ) < DF_ZERO)
-    {
-        bCalRotate = false;
-    }
-    else
-    {
-        matRotate = CalRotateMatrix(satPRY,emRotate);
-        bCalRotate = true;
-    }
-
-    for(int i=0;i<=nCount;++i,dMJDCal = dMJDStart + i *dMJDStep)
-    {
-        vTEME = tmpSGP4.CalPV(dMJDCal);
-        /// 只考虑地球自转
-        vSatPos = vTEME.slice(0,2);
-        vTEMEGround = vGround3D * CCoorSys::TEME2ECF(dMJDCal);
-
-        /// 排除不可见的点
-        if(InsertEarth(vSatPos,vTEMEGround))
-        {
-            if(bEntered)
-            {
-                tmpBestPos.bIsTowPos = false;
-                vBestPos.push_back(tmpBestPos);
-                bEntered =false;
-            }
-
-            if(bCanPush)
-            {
-                vMinAngle.push_back(tmpMinAngle);
-                bCanPush = false;
-                dMinAngle = DBL_MAX;
-            }
-        }
+    auto ecfAt = [&](double time, PV& state) {
+        const CVector teme = orbit.CalPV(time);
+        CVector ecf;
+        if (teme.Size() != 6 || !CCoorSys::TEME2ECF(time,teme,ecf) || ecf.Size() != 6)
+            return false;
+        state = SatelliteToolKitDetail::VectorToPV(ecf);
+        return true;
+    };
+    // One ECF predicate owns occultation, body attitude, and the off-axis angle
+    // for coarse samples, closest-point refinement, and boundary bisection.
+    auto sampleAt = [&](double time, CVector& direction, double& angle, bool& inView) {
+        PV state;
+        if (!ecfAt(time,state))
+            return false;
+        inView = false;
+        angle = DBL_MAX;
+        if (JudgeIsInsert(state,groundPV,satPRY,emRotate,direction,angle))
+            inView = judge(dHAngle,dVAngle,angle,direction);
         else
+            angle = DBL_MAX;
+        return true;
+    };
+    auto visibleAt = [&](double time, bool& inView) {
+        CVector direction;
+        double angle;
+        return sampleAt(time,direction,angle,inView);
+    };
+    typedef std::pair<double,double> Range;
+    vector<Range> candidates;
+    vector<Range> minima; // sample time and off-axis angle
+    bool entered = false;
+    bool previousVisible = false;
+    double enter = start, previousTime = start;
+    double beforeAngle = DBL_MAX, previousAngle = DBL_MAX;
+    const double countValue = ceil((end-start)/step);
+    if (countValue >= static_cast<double>((std::numeric_limits<long long>::max)()))
+        return {};
+    const long long count = static_cast<long long>(countValue);
+    for (long long i=0; i<=count; ++i)
+    {
+        const double time = i == count ? end : start + i*step;
+        CVector direction;
+        double angle;
+        bool inView;
+        if (!sampleAt(time,direction,angle,inView))
+            return {};
+        if (i > 0 && !previousVisible && previousAngle < DBL_MAX &&
+            previousAngle <= beforeAngle && previousAngle <= angle)
+            minima.emplace_back(previousTime,previousAngle);
+        if (inView && !entered)
         {
-            /// 目标相对于卫星的位置
-            vSatPos = vTEMEGround - vSatPos;
+            enter = time;
+            entered = true;
+        }
+        else if (!inView && entered)
+        {
+            candidates.emplace_back(enter,previousTime);
+            entered = false;
+        }
+        beforeAngle = previousAngle;
+        previousAngle = angle;
+        previousTime = time;
+        previousVisible = inView;
+    }
+    if (entered)
+        candidates.emplace_back(enter,end);
+    if (!previousVisible && previousAngle < DBL_MAX && previousAngle <= beforeAngle)
+        minima.emplace_back(end,previousAngle);
 
-            /// 计算旋转后的地面目标
-            if(bCalRotate)
+    // Refine both sides of a closest-angle sample with the same search. This
+    // supplies seeds for real passes shorter than the coarse orbital step.
+    for (const Range& minimum : minima)
+    {
+        double bestTime = minimum.first, bestAngle = minimum.second;
+        for (int sign : {-1,1})
+        {
+            double time = minimum.first + sign*step*0.5;
+            for (double delta=step*0.25; delta>tolerance; delta*=0.5)
             {
-                vSatPos = matRotate * CalSatMatrix(vTEME)*vSatPos;
-            }
-            else
-            {
-                vSatPos = CalSatMatrix(vTEME) * vSatPos;
-            }
-
-            dDot = CVecMat::Dot(vSatPos,vCenter);
-
-            /// 如果与面平行
-            if(fabs(dDot) < DF_ZERO || dDot < 0)
-            {
-                if(bEntered)
+                time = (std::max)(start,(std::min)(end,time));
+                CVector direction;
+                double angle;
+                bool inView;
+                if (!sampleAt(time,direction,angle,inView))
+                    return {};
+                if (angle <= bestAngle)
                 {
-                    tmpBestPos.bIsTowPos = false;
-                    vBestPos.push_back(tmpBestPos);
-                    bEntered =false;
-                }
-
-                if(bCanPush)
-                {
-                    vMinAngle.push_back(tmpMinAngle);
-                    bCanPush = false;
-                    dMinAngle = DBL_MAX;
-                }
-            }
-            else
-            {
-                dLength = vSatPos.Length();
-                dCosAngle = acos(dDot/dLength);
-
-                /// 寻找最小值
-                if(dMinAngle > dCosAngle)
-                {
-                    dMinAngle = dCosAngle;
-                    tmpMinAngle.dTime = dMJDCal;
-                    tmpMinAngle.dAngle = dMinAngle;
-                    bCanPush = true;
+                    bestTime = time;
+                    bestAngle = angle;
+                    time += sign*delta;
                 }
                 else
-                {
-                    bBiger=true;
-                }
-
-                dLength = 1.0 / vSatPos.GetZ();
-                vSatPos *= dLength;
-                /// 找到小值
-                if(CallJudge(dHAngle,dVAngle,dCosAngle,vSatPos))
-                {
-                    if(!bEntered)
-                    {
-                        tmpBestPos.dEnterTime = dMJDCal;
-                        tmpBestPos.bIsTowPos = false;
-                        bEntered = true;
-                    }
-                    else
-                    {
-                        tmpBestPos.dOutTime = dMJDCal;
-                        tmpBestPos.bIsTowPos = true;
-                    }
-
-                    if(nCount == i)
-                    {
-                        vBestPos.push_back(tmpBestPos);
-                    }
-                }
-                else if(bEntered)
-                {
-                    vBestPos.push_back(tmpBestPos);
-
-                    tmpBestPos.bIsTowPos = false;
-                    bEntered = false;
-                }
-                else if(bCanPush && bBiger)
-                {
-                    vMinAngle.push_back(tmpMinAngle);
-                    bCanPush = false;
-                    bBiger = false;
-                }
+                    time -= sign*delta;
             }
         }
+        CVector direction;
+        double angle;
+        bool inView;
+        if (!sampleAt(bestTime,direction,angle,inView))
+            return {};
+        if (inView)
+            candidates.emplace_back(bestTime,bestTime);
     }
 
-    /// 计算详细相交时刻
-    CVector vECF(6);
-    PV enterPV;
-    Pos ground3D={vGround3D(0),vGround3D(1),vGround3D(2)};
-
-    double dMinStep = SECDAY * 1e-3,dEnterStep;
-
-
-    double dSecond,dInsertTime;
-    CVector vMinAngleSatPos(3);
-
-    /// 遍历所有的
-    int nIndexMinAngle(0),nSizeMinAngle(vMinAngle.size());
-    for(;nIndexMinAngle<nSizeMinAngle;++nIndexMinAngle)
+    // Expand every inside seed to an outside bracket, then bisect. A closest
+    // point seed can be deep within an already-discovered pass.
+    auto boundary = [&](double seed, int sign, double& result) {
+        const double limit = sign < 0 ? start : end;
+        double inside = seed;
+        while (inside != limit)
+        {
+            double outside = inside + sign*step;
+            outside = sign < 0 ? (std::max)(limit,outside) : (std::min)(limit,outside);
+            bool inView;
+            if (!visibleAt(outside,inView))
+                return false;
+            if (inView)
+            {
+                inside = outside;
+                continue;
+            }
+            while (fabs(outside-inside) > tolerance)
+            {
+                const double middle = (inside+outside)*0.5;
+                if (!visibleAt(middle,inView))
+                    return false;
+                if (inView) inside = middle;
+                else outside = middle;
+            }
+            result = inside;
+            return true;
+        }
+        result = limit;
+        return true;
+    };
+    vector<Range> ranges;
+    for (Range candidate : candidates)
     {
-        minAngle& one = vMinAngle[nIndexMinAngle];
-        /// 不可见时间点
-        dInsertTime = one.dTime;
-        dMinAngle = dInsertTime;
-        dEnterStep = dMJDStep*0.5;
-        dMJDCal = dInsertTime-dEnterStep;
-
-        for(dEnterStep*=0.5;
-            dEnterStep>dMinStep;
-            dEnterStep*=0.5)
-        {
-            vTEME = tmpSGP4.CalPV(dMJDCal);
-            /// 只考虑地球自转
-            vSatPos = vTEME.slice(0,2);
-            vTEMEGround = vGround3D * CCoorSys::TEME2ECF(dMJDCal);
-
-            if(!InsertEarth(vSatPos,vTEMEGround))
-            {
-                /// 目标相对于卫星的位置
-                vSatPos = vTEMEGround - vSatPos;
-
-                /// 计算旋转后的地面目标
-                if(bCalRotate)
-                {
-                    vSatPos = matRotate * CalSatMatrix(vTEME)*vSatPos;
-                }
-                else
-                {
-                    vSatPos = CalSatMatrix(vTEME) * vSatPos;
-                }
-
-                dDot = CVecMat::Dot(vSatPos,vCenter);
-                if(fabs(dDot) < DF_ZERO || dDot < 0)
-                {
-                    dMJDCal += dEnterStep;
-                }
-                else
-                {
-                    dLength = vSatPos.Length();
-                    dCosAngle = acos(dDot/dLength);
-                    if(dCosAngle > one.dAngle)
-                    {
-                        dMJDCal += dEnterStep;
-                    }
-                    else
-                    {
-                        vMinAngleSatPos = vSatPos;
-                        dLength = 1.0 / vSatPos.GetZ();
-                        vMinAngleSatPos *= dLength;
-                        dMinAngle = dMJDCal;
-                        one.dAngle = dCosAngle;
-                        dMJDCal -= dEnterStep;
-                    }
-                }
-            }
-            else
-            {
-                dMJDCal += dEnterStep;
-            }
-        }
-
-        dInsertTime = one.dTime;
-        dEnterStep = dMJDStep*0.5;
-        dMJDCal = dInsertTime+dEnterStep;
-
-        for(dEnterStep*=0.5;
-            dEnterStep>dMinStep;
-            dEnterStep*=0.5)
-        {
-            vTEME = tmpSGP4.CalPV(dMJDCal);
-            /// 只考虑地球自转
-            vSatPos = vTEME.slice(0,2);
-            vTEMEGround = vGround3D * CCoorSys::TEME2ECF(dMJDCal);
-
-            if(!InsertEarth(vSatPos,vTEMEGround))
-            {
-                /// 目标相对于卫星的位置
-                vSatPos = vTEMEGround - vSatPos;
-
-                /// 计算旋转后的地面目标
-                if(bCalRotate)
-                {
-                    vSatPos = matRotate * CalSatMatrix(vTEME)*vSatPos;
-                }
-                else
-                {
-                    vSatPos = CalSatMatrix(vTEME) * vSatPos;
-                }
-
-                dDot = CVecMat::Dot(vSatPos,vCenter);
-                if(fabs(dDot) < DF_ZERO || dDot < 0)
-                {
-                    dMJDCal -= dEnterStep;
-                }
-                else
-                {
-                    dLength = vSatPos.Length();
-                    dCosAngle = acos(dDot/dLength);
-                    if(dCosAngle > one.dAngle)
-                    {
-                        dMJDCal -= dEnterStep;
-                    }
-                    else
-                    {
-                        vMinAngleSatPos = vSatPos;
-                        dLength = 1.0 / vSatPos.GetZ();
-                        vMinAngleSatPos *= dLength;
-
-                        dMinAngle = dMJDCal;
-                        one.dAngle = dCosAngle;
-                        dMJDCal += dEnterStep;
-                    }
-                }
-            }
-            else
-            {
-                dMJDCal -= dEnterStep;
-            }
-        }
-
-        /// 最小角度值差别大于1毫秒
-        if(fabs(dMinAngle - one.dTime)>dMinStep && CallJudge(dHAngle,dVAngle,one.dAngle,vMinAngleSatPos))
-        {
-            tmpBestPos.dEnterTime = dMinAngle;
-            tmpBestPos.bIsTowPos = false;
-            vBestPos.push_back(tmpBestPos);
-        }
-
+        bool firstVisible, lastVisible;
+        if (!visibleAt(candidate.first,firstVisible) || !visibleAt(candidate.second,lastVisible))
+            return {};
+        if (!firstVisible && !lastVisible)
+            continue;
+        if (!firstVisible) candidate.first = candidate.second;
+        if (!lastVisible) candidate.second = candidate.first;
+        Range refined;
+        if (!boundary(candidate.first,-1,refined.first) ||
+            !boundary(candidate.second,1,refined.second))
+            return {};
+        ranges.push_back(refined);
     }
-
-
-    Period tmpPeriod;
-    int nYear,nMonth,nDay,nHour,nMinute;
-
-    CDate tmpDate(UTC);
-    int nResultCount=vBestPos.size();
-    vResult.resize(nResultCount);
-    int nIndex(0);
-
-    --nResultCount;
-    for(nIndexMinAngle=0,nSizeMinAngle=vBestPos.size();nIndexMinAngle<nSizeMinAngle;++nIndexMinAngle)
+    std::sort(ranges.begin(),ranges.end());
+    vector<Range> merged;
+    for (const Range& range : ranges)
     {
-        bestPoint& one = vBestPos[nIndexMinAngle];
-        if(one.bIsTowPos)
-        {
-            dEnterStep = dMJDStep*0.5;
-            dInsertTime = one.dEnterTime;
-            dMJDCal = dInsertTime - dEnterStep;
-
-            for(dEnterStep*=0.5;
-                dEnterStep>dMinStep;
-                dEnterStep*=0.5)
-            {
-                vTEME = tmpSGP4.CalPV(dMJDCal);
-                CCoorSys::TEME2ECF(dMJDCal,vTEME,vECF);
-                enterPV.stP.dX = vECF(0);
-                enterPV.stP.dY = vECF(1);
-                enterPV.stP.dZ = vECF(2);
-                enterPV.stV.dX = vECF(3);
-                enterPV.stV.dY = vECF(4);
-                enterPV.stV.dZ = vECF(5);
-
-                if(CallFun(enterPV,ground3D,satPRY,dHAngle,dVAngle,emRotate))
-                {
-                    dInsertTime = dMJDCal;
-                    dMJDCal -= dEnterStep;
-                }
-                else
-                {
-                    dMJDCal += dEnterStep;
-                }
-            }
-
-            if(nIndex == nResultCount)
-            {
-                if(dInsertTime > dMJDEnd)
-                {
-                    vResult.erase(vResult.end()-1);
-                    break;
-                }
-            }
-
-            /// 生成输出数据
-            tmpDate.SetJD(DJM0+dInsertTime);
-            tmpDate.GetDate(nYear,nMonth,nDay,nHour,nMinute,dSecond);
-            BJTime& rBJTime = vResult[nIndex].stStart;
-            rBJTime.nYear = nYear;
-            rBJTime.uMonth = nMonth;
-            rBJTime.uDay = nDay;
-            rBJTime.uHour = nHour;
-            rBJTime.uMinute = nMinute;
-            rBJTime.uSecond = dSecond;
-            rBJTime.uMSecond=(dSecond-rBJTime.uSecond)*1000;
-
-
-            vResult[nIndex].vLLa.resize(4);
-            /// 构建卫星本体到全局的转换矩阵
-            CVector Pos(enterPV.stP.dX,enterPV.stP.dY,enterPV.stP.dZ);
-
-            CMatrix tmpMatrix = CalSatRoteMatrix(enterPV,satPRY,emRotate);
-
-            CVector vLocal(0,tan(dVAngle),1);
-            CVector vGlobal(3);
-
-            /// 将局部的坐标转成全局坐标
-            vGlobal = vLocal * tmpMatrix;
-
-            if(GisMath::CalLineInterEarth(Pos,vGlobal,vLocal))
-            {
-                GisMath::XYZ2LBH(vLocal,vGlobal);
-                vResult[nIndex].vLLa[0].dX = vGlobal(0)*DR2D;
-                vResult[nIndex].vLLa[0].dY = vGlobal(1)*DR2D;
-                vResult[nIndex].vLLa[0].dZ = vGlobal(2);
-            }
-
-            vLocal.Set(0,-tan(dVAngle),1);
-            /// 将全局的坐标转成局部坐标
-            vGlobal = vLocal * tmpMatrix;
-
-            if(GisMath::CalLineInterEarth(Pos,vGlobal,vLocal))
-            {
-                GisMath::XYZ2LBH(vLocal,vGlobal);
-                vResult[nIndex].vLLa[3].dX = vGlobal(0)*DR2D;
-                vResult[nIndex].vLLa[3].dY = vGlobal(1)*DR2D;
-                vResult[nIndex].vLLa[3].dZ = vGlobal(2);
-            }
-
-
-            dSecond = dInsertTime;
-
-
-            dEnterStep = dMJDStep*0.5;
-            dInsertTime = one.dOutTime;
-            dMJDCal = dInsertTime + dEnterStep;
-
-            for(dEnterStep*=0.5;
-                dEnterStep>dMinStep;
-                dEnterStep*=0.5)
-            {
-                vTEME = tmpSGP4.CalPV(dMJDCal);
-                CCoorSys::TEME2ECF(dMJDCal,vTEME,vECF);
-                enterPV.stP.dX = vECF(0);
-                enterPV.stP.dY = vECF(1);
-                enterPV.stP.dZ = vECF(2);
-                enterPV.stV.dX = vECF(3);
-                enterPV.stV.dY = vECF(4);
-                enterPV.stV.dZ = vECF(5);
-
-                if(CallFun(enterPV,ground3D,satPRY,dHAngle,dVAngle,emRotate))
-                {
-                    dInsertTime = dMJDCal;
-                    dMJDCal += dEnterStep;
-                }
-                else
-                {
-                    dMJDCal -= dEnterStep;
-                }
-            }
-
-            if(nIndex == nResultCount)
-            {
-                if(dInsertTime > dMJDEnd)
-                {
-                    dInsertTime = dMJDEnd;
-                }
-            }
-
-            vResult[nIndex].dDurationTime = (dInsertTime-dSecond)*DAYSEC;
-            /// 生成输出数据
-            tmpDate.SetJD(DJM0+dInsertTime);
-            tmpDate.GetDate(nYear,nMonth,nDay,nHour,nMinute,dSecond);
-            BJTime& rEndBJTime = vResult[nIndex].stEnd;
-            rEndBJTime.nYear = nYear;
-            rEndBJTime.uMonth = nMonth;
-            rEndBJTime.uDay = nDay;
-            rEndBJTime.uHour = nHour;
-            rEndBJTime.uMinute = nMinute;
-            rEndBJTime.uSecond = dSecond;
-            rEndBJTime.uMSecond=(dSecond-rEndBJTime.uSecond)*1000;
-
-            /// 构建卫星本体到全局的转换矩阵
-            Pos.Set(enterPV.stP.dX,enterPV.stP.dY,enterPV.stP.dZ);
-
-            tmpMatrix = CalSatRoteMatrix(enterPV,satPRY,emRotate);
-
-            vLocal.Set(0,tan(dVAngle),1);
-
-            /// 将局部的坐标转成全局坐标
-            vGlobal = vLocal * tmpMatrix;
-
-            if(GisMath::CalLineInterEarth(Pos,vGlobal,vLocal))
-            {
-                GisMath::XYZ2LBH(vLocal,vGlobal);
-                vResult[nIndex].vLLa[1].dX = vGlobal(0)*DR2D;
-                vResult[nIndex].vLLa[1].dY = vGlobal(1)*DR2D;
-                vResult[nIndex].vLLa[1].dZ = vGlobal(2);
-            }
-
-            vLocal.Set(0,-tan(dVAngle),1);
-            /// 将全局的坐标转成局部坐标
-            vGlobal = vLocal * tmpMatrix;
-
-            if(GisMath::CalLineInterEarth(Pos,vGlobal,vLocal))
-            {
-                GisMath::XYZ2LBH(vLocal,vGlobal);
-                vResult[nIndex].vLLa[2].dX = vGlobal(0)*DR2D;
-                vResult[nIndex].vLLa[2].dY = vGlobal(1)*DR2D;
-                vResult[nIndex].vLLa[2].dZ = vGlobal(2);
-            }
-        }
+        if (!merged.empty() && range.first <= merged.back().second)
+            merged.back().second = (std::max)(merged.back().second,range.second);
         else
-        {
-            dEnterStep = dMJDStep*0.5;
-            dInsertTime = one.dEnterTime;
-            dMJDCal = dInsertTime-dEnterStep;
-
-            for(dEnterStep*=0.5;
-                dEnterStep>dMinStep;
-                dEnterStep*=0.5)
-            {
-                vTEME = tmpSGP4.CalPV(dMJDCal);
-                CCoorSys::TEME2ECF(dMJDCal,vTEME,vECF);
-                enterPV.stP.dX = vECF(0);
-                enterPV.stP.dY = vECF(1);
-                enterPV.stP.dZ = vECF(2);
-                enterPV.stV.dX = vECF(3);
-                enterPV.stV.dY = vECF(4);
-                enterPV.stV.dZ = vECF(5);
-
-                if(CallFun(enterPV,ground3D,satPRY,dHAngle,dVAngle,emRotate))
-                {
-                    dInsertTime = dMJDCal;
-                    dMJDCal -= dEnterStep;
-                }
-                else
-                {
-                    dMJDCal += dEnterStep;
-                }
-            }
-
-            if(nIndex == nResultCount)
-            {
-                if(dInsertTime > dMJDEnd)
-                {
-                    vResult.erase(vResult.end()-1);
-                    break;
-                }
-            }
-
-            /// 生成输出数据
-            tmpDate.SetJD(DJM0+dInsertTime);
-            tmpDate.GetDate(nYear,nMonth,nDay,nHour,nMinute,dSecond);
-            BJTime& rBJTime = vResult[nIndex].stStart;
-            rBJTime.nYear = nYear;
-            rBJTime.uMonth = nMonth;
-            rBJTime.uDay = nDay;
-            rBJTime.uHour = nHour;
-            rBJTime.uMinute = nMinute;
-            rBJTime.uSecond = dSecond;
-            rBJTime.uMSecond=(dSecond-rBJTime.uSecond)*1000;
-
-            vResult[nIndex].vLLa.resize(4);
-            /// 构建卫星本体到全局的转换矩阵
-            CVector Pos(enterPV.stP.dX,enterPV.stP.dY,enterPV.stP.dZ);
-
-            CMatrix tmpMatrix = CalSatRoteMatrix(enterPV,satPRY,emRotate);
-
-            CVector vLocal(0,tan(dVAngle),1);
-            CVector vGlobal(3);
-
-            /// 将局部的坐标转成全局坐标
-            vGlobal = vLocal * tmpMatrix;
-
-            if(GisMath::CalLineInterEarth(Pos,vGlobal,vLocal))
-            {
-                GisMath::XYZ2LBH(vLocal,vGlobal);
-                vResult[nIndex].vLLa[0].dX = vGlobal(0)*DR2D;
-                vResult[nIndex].vLLa[0].dY = vGlobal(1)*DR2D;
-                vResult[nIndex].vLLa[0].dZ = vGlobal(2);
-            }
-
-            vLocal.Set(0,-tan(dVAngle),1);
-            /// 将全局的坐标转成局部坐标
-            vGlobal = vLocal * tmpMatrix;
-
-            if(GisMath::CalLineInterEarth(Pos,vGlobal,vLocal))
-            {
-                GisMath::XYZ2LBH(vLocal,vGlobal);
-                vResult[nIndex].vLLa[3].dX = vGlobal(0)*DR2D;
-                vResult[nIndex].vLLa[3].dY = vGlobal(1)*DR2D;
-                vResult[nIndex].vLLa[3].dZ = vGlobal(2);
-            }
-
-            dSecond = dInsertTime;
-
-
-            dEnterStep = dMJDStep*0.5;
-            dInsertTime = one.dEnterTime;
-            dMJDCal = dInsertTime+dEnterStep;
-
-            for(dEnterStep*=0.5;
-                dEnterStep>dMinStep;
-                dEnterStep*=0.5)
-            {
-                vTEME = tmpSGP4.CalPV(dMJDCal);
-                CCoorSys::TEME2ECF(dMJDCal,vTEME,vECF);
-                enterPV.stP.dX = vECF(0);
-                enterPV.stP.dY = vECF(1);
-                enterPV.stP.dZ = vECF(2);
-                enterPV.stV.dX = vECF(3);
-                enterPV.stV.dY = vECF(4);
-                enterPV.stV.dZ = vECF(5);
-
-                if(CallFun(enterPV,ground3D,satPRY,dHAngle,dVAngle,emRotate))
-                {
-                    dInsertTime = dMJDCal;
-                    dMJDCal += dEnterStep;
-                }
-                else
-                {
-                    dMJDCal -= dEnterStep;
-                }
-            }
-
-            if(nIndex == nResultCount)
-            {
-                if(dInsertTime > dMJDEnd)
-                {
-                    dInsertTime = dMJDEnd;
-                }
-            }
-
-            vResult[nIndex].dDurationTime = (dInsertTime-dSecond)*DAYSEC;
-            /// 生成输出数据
-            tmpDate.SetJD(DJM0+dInsertTime);
-            tmpDate.GetDate(nYear,nMonth,nDay,nHour,nMinute,dSecond);
-            BJTime& rEndBJTime = vResult[nIndex].stEnd;
-            rEndBJTime.nYear = nYear;
-            rEndBJTime.uMonth = nMonth;
-            rEndBJTime.uDay = nDay;
-            rEndBJTime.uHour = nHour;
-            rEndBJTime.uMinute = nMinute;
-            rEndBJTime.uSecond = dSecond;
-            rEndBJTime.uMSecond=(dSecond-rEndBJTime.uSecond)*1000;
-
-            /// 构建卫星本体到全局的转换矩阵
-            Pos.Set(enterPV.stP.dX,enterPV.stP.dY,enterPV.stP.dZ);
-
-            tmpMatrix = CalSatRoteMatrix(enterPV,satPRY,emRotate);
-
-            vLocal.Set(0,tan(dVAngle),1);
-
-            /// 将局部的坐标转成全局坐标
-            vGlobal = vLocal * tmpMatrix;
-
-            if(GisMath::CalLineInterEarth(Pos,vGlobal,vLocal))
-            {
-                GisMath::XYZ2LBH(vLocal,vGlobal);
-                vResult[nIndex].vLLa[1].dX = vGlobal(0)*DR2D;
-                vResult[nIndex].vLLa[1].dY = vGlobal(1)*DR2D;
-                vResult[nIndex].vLLa[1].dZ = vGlobal(2);
-            }
-
-            vLocal.Set(0,-tan(dVAngle),1);
-            /// 将全局的坐标转成局部坐标
-            vGlobal = vLocal * tmpMatrix;
-
-            if(GisMath::CalLineInterEarth(Pos,vGlobal,vLocal))
-            {
-                GisMath::XYZ2LBH(vLocal,vGlobal);
-                vResult[nIndex].vLLa[2].dX = vGlobal(0)*DR2D;
-                vResult[nIndex].vLLa[2].dY = vGlobal(1)*DR2D;
-                vResult[nIndex].vLLa[2].dZ = vGlobal(2);
-            }
-        }
-
-        ++nIndex;
+            merged.push_back(range);
     }
-    return(vResult);
+
+    auto utcCalendar = [](double time) {
+        CDate date(time,UTC);
+        int year, month, day, hour, minute;
+        double seconds;
+        date.GetDate(year,month,day,hour,minute,seconds);
+        const long long milliseconds = std::llround(seconds*1000.0);
+        return BJTime(year,month,day,hour,minute,
+                      static_cast<unsigned char>(milliseconds/1000),
+                      static_cast<unsigned short>(milliseconds%1000));
+    };
+    auto footprint = [&](double time, vector<Pos>& points, int positiveIndex, int negativeIndex) {
+        PV state;
+        if (!ecfAt(time,state))
+            return false;
+        const CVector position(state.stP.dX,state.stP.dY,state.stP.dZ);
+        const CMatrix rotation = CalSatRoteMatrix(state,satPRY,emRotate);
+        for (int sign : {1,-1})
+        {
+            const CVector ray = CVector(0,sign*tan(dVAngle),1) * rotation;
+            CVector hit, geo;
+            if (GisMath::CalLineInterEarth(position,ray,hit) && GisMath::XYZ2LBH(hit,geo))
+                points[sign > 0 ? positiveIndex : negativeIndex] = {geo(0)*DR2D,geo(1)*DR2D,geo(2)};
+        }
+        return true;
+    };
+    vector<Period> result;
+    for (const Range& range : merged)
+    {
+        Period period{};
+        period.stStart = utcCalendar(range.first);
+        period.stEnd = utcCalendar(range.second);
+        period.dDurationTime = (range.second-range.first)*DAYSEC;
+        period.vLLa.resize(4);
+        if (!footprint(range.first,period.vLLa,0,3) || !footprint(range.second,period.vLLa,1,2))
+            return {};
+        result.push_back(std::move(period));
+    }
+    return result;
 }
-
 vector<Period> VisiblePeriod(const SatellitePos& stSatPosEye,
                              const SatellitePos& stSatPosTarget,
                              float fVisibleAngle)

@@ -5,8 +5,28 @@ using namespace std;
 #include <VersionMathCommon.h>
 #include <Math/VecMat.h>
 #include <Math/MathCommonAlgorithm.h>
+#include <sofa.h>
+#include "../Inc/VectorMatrix3.h"
 
 using namespace Math;
+
+namespace {
+CMatrix AxisRotation(double angle, unsigned int axis)
+{
+    double rotation[3][3];
+    iauIr(rotation);
+    switch (axis)
+    {
+    case 0: iauRx(angle,rotation); break;
+    case 1: iauRy(angle,rotation); break;
+    case 2: iauRz(angle,rotation); break;
+    }
+    // The fixed axis keeps its exact identity entries for every angle.
+    for (unsigned int i=0; i<3; ++i)
+        rotation[axis][i] = rotation[i][axis] = (i == axis ? 1.0 : 0.0);
+    return CMatrix(rotation,3,3);
+}
+}
 
 CVecMat::CVecMat()
 {
@@ -39,20 +59,19 @@ bool CVecMat::CalReault(const CMatrix &rMatrix, const CVector &vIn, CVector &vOu
         return(false);
     }
 
-    CVector tmpVector(3);
+    if (vIn.IsEmpty())
+        return true;
 
-    unsigned int nInSize = vIn.Size();
+    if (rMatrix.Row() < 3 || rMatrix.Col() != 3 ||
+        vIn.Size()%3 != 0 || vOut.Size() < vIn.Size())
+        return false;
 
-    for(unsigned int j=0; j<nInSize; j+=3)
-    {
-        tmpVector = rMatrix * vIn.slice(j,j+2);
-
-        vOut(j)   = tmpVector(0);
-        vOut(j+1) = tmpVector(1);
-        vOut(j+2) = tmpVector(2);
-    }
-
-    return(true);
+    // Historically, matrices with more than three rows returned only the
+    // first three components of each product. Preserve that projection.
+    double matrix[3][3];
+    Detail::CopyMatrix3(rMatrix,matrix);
+    Detail::TransformVectors3(matrix,vIn,vOut);
+    return true;
 }
 
 /// 合并
@@ -64,7 +83,9 @@ CVector CVecMat::Stack (const CVector& a, const CVector& b)
 /// 通过球极坐标构建向量
 CVector CVecMat::VecPolar (double azim, double elev, double r)
 {
-    return (CVector(r*cos(azim)*cos(elev),r*sin(azim)*cos(elev),r*sin(elev)));
+    double p[3];
+    iauS2p(azim,elev,r,p);
+    return CVector(p,3);
 }
 
 void CVecMat::AzEl(const CVector &vecLtc, double &dAzim, double &dElev)
@@ -82,6 +103,13 @@ double CVecMat::Dot (const CVector& left, const CVector& right)
     {
         cerr << "ERROR: Incompatible shape in Dot(Vector,Vector)" << endl;
         return(0.0);
+    }
+
+    if (nLeftDim == 3)
+    {
+        double a[3] = {left(0),left(1),left(2)};
+        double b[3] = {right(0),right(1),right(2)};
+        return iauPdp(a,b);
     }
 
     double Sum = 0.0;
@@ -110,12 +138,11 @@ CVector CVecMat::Cross (const CVector& left, const CVector& right)
         return (Result);
     }
 
-    Result.Resize(3);
-
-    Result(0) = left(1)*right(2) - left(2)*right(1);
-    Result(1) = left(2)*right(0) - left(0)*right(2);
-    Result(2) = left(0)*right(1) - left(1)*right(0);
-    return (Result);
+    double a[3] = {left(0),left(1),left(2)};
+    double b[3] = {right(0),right(1),right(2)};
+    double cross[3];
+    iauPxp(a,b,cross);
+    return CVector(cross,3);
 }
 /// /////////////////////// 向量操作 ///////////////////////////////////////////////
 
@@ -140,6 +167,13 @@ CMatrix CVecMat::Diag(const CVector& Vec)
 /// 构建单位矩阵
 CMatrix CVecMat::Id(int Size)
 {
+    if (Size == 3)
+    {
+        double identity[3][3];
+        iauIr(identity);
+        return CMatrix(identity,3,3);
+    }
+
     /// 开辟空间
     CMatrix Aux(Size,Size);
 
@@ -161,41 +195,31 @@ CMatrix CVecMat::Dyadic(const CVector &left, const CVector &right)
 /// 绕X轴旋转
 CMatrix CVecMat::R_x(double dAngle)
 {
-    const double C = cos(dAngle);
-    const double S = sin(dAngle);
-    CMatrix U(3,3);
-    U(0,0) = 1.0;  U(0,1) = 0.0;  U(0,2) = 0.0;
-    U(1,0) = 0.0;  U(1,1) =  +C;  U(1,2) =  +S;
-    U(2,0) = 0.0;  U(2,1) =  -S;  U(2,2) =  +C;
-    return U;
+    return AxisRotation(dAngle,0);
 }
 
 /// 绕Y轴旋转
 CMatrix CVecMat::R_y(double dAngle)
 {
-    const double C = cos(dAngle);
-    const double S = sin(dAngle);
-    CMatrix U(3,3);
-    U(0,0) =  +C;  U(0,1) = 0.0;  U(0,2) =  -S;
-    U(1,0) = 0.0;  U(1,1) = 1.0;  U(1,2) = 0.0;
-    U(2,0) =  +S;  U(2,1) = 0.0;  U(2,2) =  +C;
-    return U;
+    return AxisRotation(dAngle,1);
 }
 
 /// 绕Z轴旋转
 CMatrix CVecMat::R_z(double dAngle)
 {
-    const double C = cos(dAngle);
-    const double S = sin(dAngle);
-    CMatrix U(3,3);
-    U(0,0) =  +C;  U(0,1) =  +S;  U(0,2) = 0.0;
-    U(1,0) =  -S;  U(1,1) =  +C;  U(1,2) = 0.0;
-    U(2,0) = 0.0;  U(2,1) = 0.0;  U(2,2) = 1.0;
-    return U;
+    return AxisRotation(dAngle,2);
 }
 
 CMatrix CVecMat::Transp(const CMatrix &rMat)
 {
+    if (rMat.Row() == 3 && rMat.Col() == 3)
+    {
+        double matrix[3][3], transpose[3][3];
+        Detail::CopyMatrix3(rMat,matrix);
+        iauTr(matrix,transpose);
+        return CMatrix(transpose,3,3);
+    }
+
     /// 以指定矩阵的行为列，列为行
     int nRow = rMat.Col();
     int nCol = rMat.Row();
@@ -320,16 +344,7 @@ CVector operator / (const CVector& V, double value)
 /// 向量取负
 CVector operator - (const CVector& V)
 {
-    int nSize = V.Size();
-    CVector Aux(nSize);
-
-    /// 向量取负
-    for (int i=0; i<nSize; ++i)
-    {
-        Aux(i)=-V(i);
-    }
-
-    return Aux;
+    return -1.0*V;
 }
 
 
@@ -563,19 +578,7 @@ CMatrix operator / (const CMatrix& Mat, double value)
 /// 取负
 CMatrix operator - (const CMatrix& Mat)
 {
-    unsigned int nRow = Mat.Row();
-    unsigned int nCol = Mat.Col();
-
-    CMatrix Aux(nRow,nCol);
-    for (unsigned int i=0; i<nRow; ++i)
-    {
-        for (unsigned int j=0; j<nCol; ++j)
-        {
-            Aux(i,j)=-Mat(i,j);
-        }
-    }
-
-    return Aux;
+    return -1.0*Mat;
 }
 
 
@@ -610,6 +613,14 @@ CMatrix operator * (const CMatrix& left, const CMatrix& right)
         cerr << "ERROR: Incompatible shape in *(Matrix,Matrix)" << endl;
         return Aux;
     }
+    if (nLRow == 3 && nLCol == 3 && nRCol == 3)
+    {
+        double a[3][3], b[3][3], product[3][3];
+        Detail::CopyMatrix3(left,a);
+        Detail::CopyMatrix3(right,b);
+        iauRxr(a,b,product);
+        return CMatrix(product,3,3);
+    }
     Aux.Resize(nLRow,nRCol);
 
     double Sum;
@@ -643,6 +654,14 @@ CVector operator * (const CMatrix& Mat, const CVector& Vec)
         return (CVector::NULL_VECTOR);
     }
 
+    if (nRow == 3 && nCol == 3)
+    {
+        double matrix[3][3], p[3] = {Vec(0),Vec(1),Vec(2)}, product[3];
+        Detail::CopyMatrix3(Mat,matrix);
+        iauRxp(matrix,p,product);
+        return CVector(product,3);
+    }
+
     /// 设置成矩阵的行
     CVector Aux(nRow);
     double Sum;
@@ -671,6 +690,14 @@ CVector operator * (const CVector& Vec, const CMatrix& Mat)
         return(CVector::NULL_VECTOR);
     }
 
+    if (nRow == 3 && nCol == 3)
+    {
+        double matrix[3][3], p[3] = {Vec(0),Vec(1),Vec(2)}, product[3];
+        Detail::CopyMatrix3(Mat,matrix);
+        iauTrxp(matrix,p,product);
+        return CVector(product,3);
+    }
+
     /// 设置成矩阵的列
     CVector Aux(nCol);
     double Sum;
@@ -696,6 +723,18 @@ CMatrix operator *(const CVector& left, const CVector& right)
 
     /// 构建矩阵
     CMatrix Mat(nRow,nCol);
+    if (nRow == 3 && nCol == 3)
+    {
+        double p[3] = {right(0),right(1),right(2)}, row[3];
+        for (unsigned int i=0; i<3; ++i)
+        {
+            iauSxp(left(i),p,row);
+            for (unsigned int j=0; j<3; ++j)
+                Mat(i,j) = row[j];
+        }
+        return Mat;
+    }
+
     for (unsigned int i=0;i<nRow;++i)
     {
         for (unsigned int j=0;j<nCol;++j)

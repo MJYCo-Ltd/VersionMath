@@ -19,7 +19,7 @@ DEFINES += QT_DEPRECATED_WARNINGS
 SDK_CONFIG *= MATH GIS_MATH SATELLITE
 include($$PWD/../VersionMath.pri)
 
-INCLUDEPATH *= Inc $$PWD/../Satellite/Inc/Sofa
+INCLUDEPATH *= Inc
 
 SOURCES += \
     Src/SatelliteToolKitCommon.cpp \
@@ -30,9 +30,9 @@ SOURCES += \
     Src/SatelliteToolKit_Period.cpp \
     Src/SatelliteToolKit_Positioning.cpp \
     Src/SatelliteToolKit_Rotate.cpp \
-    Src/SatelliteToolKit_Visible.cpp \
-    ../Satellite/Src/Sofa/anp.c
+    Src/SatelliteToolKit_Visible.cpp
 
 
 HEADERS += \
+    Inc/OrbitSampling.h \
     Inc/SatelliteToolKitCommon.h

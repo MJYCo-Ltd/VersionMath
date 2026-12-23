@@ -22,7 +22,7 @@
 /* ------------------------------ INCLUDES --------------------------- */
 /* ------------------------------------------------------------------- */
 
-#include "../Inc/NrlMsise_00/nrlmsise-00.h"   /* header for nrlmsise-00.h */
+#include "nrlmsise-00.h"   /* header for nrlmsise-00.h */
 #include <math.h>          /* maths functions */
 #include <stdio.h>         /* for error messages. TBD: remove this */
 #include <stdlib.h>        /* for malloc/free */

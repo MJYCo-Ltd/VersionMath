@@ -3,8 +3,7 @@ using namespace std;
 #include <Math/VecMat.h>
 #include <Satellite/JPLEphemeris.h>
 #include "jpl_eph/jpleph.h"
-#include "jpl_eph/jpl_int.h"
-#include "sofam.h"
+#include <VersionMathCommon.h>
 using namespace Aerospace;
 using namespace Math;
 

@@ -3,8 +3,8 @@
 #include <VersionMathCommon.h>
 #include <Math/VecMat.h>
 #include <Math/YPRAngle.h>
+#include <Math/EulerAngle.h>
 #include <Math/Quaternion.h>
-#include <sofa.h>
 
 using namespace std;
 
@@ -237,50 +237,29 @@ void CYPRAngle::CalTransform(const CMatrix &rotateMatrix, YPRROTATE type, YPR_Ro
 /// 根据指定的旋转角度计算旋转矩阵
 CMatrix CYPRAngle::CreateMatrix(double dRoll, double dPitch, double dYaw, YPRROTATE type)
 {
-    double dTemp[3][3];
-    iauIr(dTemp);
     switch(type)
     {
     case XYZ:
     case RPY:
-        iauRz(dYaw,dTemp);
-        iauRy(dPitch,dTemp);
-        iauRx(dRoll,dTemp);
-        break;
+        return CEulerAngle::CreateMatrix(dYaw,dPitch,dRoll,E321);
     case XZY:
     case RYP:
-        iauRy(dPitch,dTemp);
-        iauRz(dYaw,dTemp);
-        iauRx(dRoll,dTemp);
-        break;
+        return CEulerAngle::CreateMatrix(dPitch,dYaw,dRoll,E231);
     case YXZ:
     case PRY:
-        iauRz(dYaw,dTemp);
-        iauRx(dRoll,dTemp);
-        iauRy(dPitch,dTemp);
-        break;
+        return CEulerAngle::CreateMatrix(dYaw,dRoll,dPitch,E312);
     case YZX:
     case PYR:
-        iauRx(dRoll,dTemp);
-        iauRz(dYaw,dTemp);
-        iauRy(dPitch,dTemp);
-        break;
+        return CEulerAngle::CreateMatrix(dRoll,dYaw,dPitch,E132);
     case ZXY:
     case YRP:
-        iauRy(dPitch,dTemp);
-        iauRx(dRoll,dTemp);
-        iauRz(dYaw,dTemp);
-        break;
+        return CEulerAngle::CreateMatrix(dPitch,dRoll,dYaw,E213);
     case ZYX:
     case YPR:
-        iauRx(dRoll,dTemp);
-        iauRy(dPitch,dTemp);
-        iauRz(dYaw,dTemp);
-        break;
+        return CEulerAngle::CreateMatrix(dRoll,dPitch,dYaw,E123);
     default:
-        break;
+        return CMatrix::IDENTITY_MAT;
     }
-    return(CMatrix(dTemp,3,3));
 }
 
 /// 根据指定的旋转顺序计算 各角度

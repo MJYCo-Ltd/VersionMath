@@ -5,6 +5,7 @@
 #include <VersionMathCommon.h>
 #include <Math/Vector.h>
 #include <Math/MemPool.h>
+#include <sofa.h>
 using namespace std;
 using namespace Math;
 
@@ -112,8 +113,8 @@ CVector& CVector::Resize(unsigned int unSize)
 
     if(unSize < 1)
     {
-        m_unDim = 0;
         CMemPool::GetInstance()->Remove(m_pdV);
+        InitAttr();
         return(*this);
     }
 
@@ -140,6 +141,11 @@ CVector& CVector::Resize(unsigned int unSize)
 /// 计算向量长度
 double CVector::Length() const
 {
+    if (m_unDim == 3)
+    {
+        return iauPm(m_pdV);
+    }
+
     double target = 0.0;
     for(unsigned int i = 0; i < m_unDim; ++i)
     {
@@ -252,6 +258,12 @@ void CVector::operator += (const CVector& V)
         return;
     };
 
+    if (m_unDim == 3)
+    {
+        iauPpp(m_pdV,V.m_pdV,m_pdV);
+        return;
+    }
+
     for (unsigned int i=0; i<m_unDim; ++i)
     {
         m_pdV[i]+=V.m_pdV[i];
@@ -265,6 +277,12 @@ void CVector::operator -= (const CVector& V)
         cerr << "ERROR: Incompatible shape in Vector operator-=(Vector)" << endl;
         return;
     };
+
+    if (m_unDim == 3)
+    {
+        iauPmp(m_pdV,V.m_pdV,m_pdV);
+        return;
+    }
 
     for (unsigned int i=0; i<m_unDim; ++i)
     {
@@ -326,6 +344,12 @@ CVector& CVector::operator /=(const double value)
 
 CVector& CVector::operator *=(const double value)
 {
+    if (m_unDim == 3)
+    {
+        iauSxp(value,m_pdV,m_pdV);
+        return (*this);
+    }
+
     for(unsigned int i = 0; i < m_unDim; ++i)
     {
         m_pdV[i] *= value;

@@ -4,8 +4,10 @@
 #include <Satellite/Atmosphere.h>
 #include <Satellite/CoorSys.h>
 #include "CommonAlgorithm.h"
+extern "C" {
 #include "NrlMsise_00/nrlmsise-00.h"
-#include "sofam.h"
+}
+#include <VersionMathCommon.h>
 
 using namespace Aerospace;
 using namespace Math;

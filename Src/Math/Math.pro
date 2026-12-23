@@ -11,8 +11,22 @@ TEMPLATE = lib
 DEFINES *= MATH_LIBRARY
 
 include($$PWD/../VersionMath.pri)
-INCLUDEPATH *= $$PWD/../Satellite/Inc/Sofa
-# 目标文件的输出路  end
+
+# SOFA is compiled only into Math. Export its C API without patching upstream.
+SOURCES += $$files($$PWD/Src/Sofa/*.c)
+HEADERS += $$SOFA_INCLUDE/sofa.h $$SOFA_INCLUDE/sofam.h
+win32 {
+    sofa_header = $$cat($$SOFA_INCLUDE/sofa.h, lines)
+    sofa_api = $$find(sofa_header, "^(int|void|double) iau")
+    sofa_exports = EXPORTS
+    for(decl, sofa_api) {
+        symbol = $$section(decl, " ", 1, 1)
+        sofa_exports += $$section(symbol, "(", 0, 0)
+    }
+    DEF_FILE = $$OUT_PWD/sofa.def
+    !write_file($$DEF_FILE, sofa_exports): error(Cannot write SOFA exports)
+    QMAKE_INTERNAL_INCLUDED_FILES += $$SOFA_INCLUDE/sofa.h
+}
 
 SOURCES += \
     Src/DE.cpp \
@@ -29,11 +43,8 @@ SOURCES += \
     Src/YPRAngle.cpp \
     Src/MathCommonAlgorithm.cpp \
     Src/tlsf.c \
-    ../Satellite/Src/Sofa/ir.c \
-    ../Satellite/Src/Sofa/rx.c \
-    ../Satellite/Src/Sofa/ry.c \
-    ../Satellite/Src/Sofa/rz.c \
     Src/MemPool.cpp
 
 HEADERS += \
+    Inc/VectorMatrix3.h \
     Inc/tlsf.h

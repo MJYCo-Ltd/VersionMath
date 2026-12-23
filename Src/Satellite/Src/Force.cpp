@@ -5,7 +5,7 @@ using namespace std;
 #include <GisMath/GisMath.h>
 #include <Satellite/Force.h>
 #include <Satellite/CoorSys.h>
-#include "sofam.h"
+#include <VersionMathCommon.h>
 #include "CommonAlgorithm.h"
 
 using namespace Physical;

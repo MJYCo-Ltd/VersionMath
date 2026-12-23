@@ -1,4 +1,7 @@
 #include <VersionMathCommon.h>
+#include <cmath>
+#include <limits>
+#include <utility>
 #include <Math/VecMat.h>
 #include <GisMath/GisMath.h>
 #include <Satellite/Date.h>
@@ -6,262 +9,122 @@
 #include <Satellite/Kepler.h>
 #include <Satellite/SGP4.h>
 #include <SatelliteToolKit/SatelliteToolKit.h>
+#include <sofa.h>
 #include "../Inc/SatelliteToolKitCommon.h"
-
-#ifdef __cplusplus
-extern "C" {
-#endif
-double iauAnp(double a);
-#ifdef __cplusplus
-}
-#endif
+#include "../Inc/OrbitSampling.h"
 
 using namespace Math;
 using namespace Satellite;
 using namespace Aerospace;
 
-/// 根据开普勒六根数计算轨道
-bool TwoBody(const BJTime &stStartTime, const BJTime &stEndTime,
-             unsigned int nStep, const Kepler &stKepler, SatellitePos &stSatPos)
+namespace {
+// Both propagators use one integer millisecond grid, including the end once.
+// Publish only complete results so a failed call never exposes stale samples.
+template<class Propagate>
+bool SampleOrbit(BJTime start, BJTime end, unsigned int stepMs,
+                 SatellitePos& output, Propagate propagate)
 {
+    output = SatellitePos{};
+    double mjdStart, mjdEnd;
+    if (stepMs == 0 || !JudgeTimeValid(start,end,mjdStart,mjdEnd))
+        return false;
 
-    double dMJDStart,dMJDEnd;
-
-    if(!JudgeTimeValid(stStartTime,stEndTime,dMJDStart,dMJDEnd))
+    const double duration = (mjdEnd-mjdStart)*DAYSEC*1000.0;
+    if (!std::isfinite(duration) || duration < 0.0 ||
+        duration >= static_cast<double>((std::numeric_limits<long long>::max)()))
+        return false;
+    const long long durationMs = std::llround(duration);
+    const unsigned long long count = durationMs/stepMs +
+                                      (durationMs%stepMs != 0) + 1ULL;
+    SatellitePos result{};
+    if (count > result.vTimes.max_size() || count > result.vJ2000.max_size() ||
+        count > result.vECF.max_size() || count > result.vLLA.max_size())
+        return false;
+    result.stStart = start;
+    result.stEnd = end;
+    result.uStepMs = stepMs;
+    const size_t size = static_cast<size_t>(count);
+    result.vTimes.resize(size);
+    result.vJ2000.resize(size);
+    result.vECF.resize(size);
+    result.vLLA.resize(size);
+    for (size_t i=0; i<size; ++i)
     {
-        return(false);
+        const long long elapsedMs = i == size-1 ? durationMs :
+                                    static_cast<long long>(i)*stepMs;
+        const double mjd = i == size-1 ? mjdEnd :
+                           mjdStart + (elapsedMs/1000.0)*SECDAY;
+        CVector j2000, ecf;
+        if (!propagate(mjd,elapsedMs/1000.0,j2000,ecf) ||
+            j2000.Size() != 6 || ecf.Size() != 6)
+            return false;
+        for (int j=0; j<6; ++j)
+            if (!std::isfinite(j2000(j)) || !std::isfinite(ecf(j)))
+                return false;
+        Pos& lla = result.vLLA[i];
+        if (!GisMath::XYZ2LBH(ecf(0),ecf(1),ecf(2),lla.dX,lla.dY,lla.dZ))
+            return false;
+        lla.dX *= DR2D;
+        lla.dY *= DR2D;
+        result.vTimes[i] = mjd;
+        result.vJ2000[i] = SatelliteToolKitDetail::VectorToPV(j2000);
+        result.vECF[i] = SatelliteToolKitDetail::VectorToPV(ecf);
     }
-
-    /// 构建历元时间
-    CDate dateEpoch(stKepler.stEpoch.nYear,stKepler.stEpoch.uMonth,stKepler.stEpoch.uDay,
-                    stKepler.stEpoch.uHour,stKepler.stEpoch.uMinute,
-                    static_cast<double>(stKepler.stEpoch.uSecond)
-                    +static_cast<double>(stKepler.stEpoch.uMSecond)*0.001);
-
-    double dMJDEpoch = dateEpoch.GetMJD(),
-           dMJDStep = nStep*SECDAY,
-           dMJDCal = dMJDStart;
-
-
-
-    CVector vECI(6),vECF(6);
-
-    /// 清空原有的数据
-    stSatPos.stStart = stStartTime;
-    stSatPos.stEnd = stEndTime;
-    stSatPos.uStepMs = nStep;
-    stSatPos.vJ2000.clear();
-    stSatPos.vECF.clear();
-    stSatPos.vTimes.clear();
-
-    double dSpace = dMJDEnd - dMJDStart;
-    long long nTimeLenMs = dSpace * DAYSEC * (long long)1000;
-    double dBeginSec = (dMJDStart-dMJDEpoch)*DAYSEC;
-
-    long long nStepMs = nStep * 1000;
-    long long nCount = nTimeLenMs / nStepMs;
-
-    if(nTimeLenMs % nStepMs != 0)
-    {
-        stSatPos.vJ2000.resize(nCount+2);
-        stSatPos.vECF.resize(nCount+2);
-        stSatPos.vTimes.resize(nCount+2);
-        stSatPos.vLLA.resize(nCount+2);
-    }
-    else
-    {
-        stSatPos.vJ2000.resize(nCount+1);
-        stSatPos.vECF.resize(nCount+1);
-        stSatPos.vTimes.resize(nCount+1);
-        stSatPos.vLLA.resize(nCount+1);
-    }
-
-    CKepler tmpKepler(stKepler.dA,stKepler.dE,stKepler.dI,
-                      stKepler.dRAAN,stKepler.dMA,stKepler.dW);
-    double dCalSec=0;
-    for(int i=0;i<=nCount;++i,dMJDCal = dMJDStart + i *dMJDStep,dCalSec=nStep*i)
-    {
-        vECI = tmpKepler.CalPV(dCalSec+dBeginSec);
-        if(vECI)
-        {
-            stSatPos.vJ2000[i].stP.dX = vECI(0);
-            stSatPos.vJ2000[i].stP.dY = vECI(1);
-            stSatPos.vJ2000[i].stP.dZ = vECI(2);
-            stSatPos.vJ2000[i].stV.dX = vECI(3);
-            stSatPos.vJ2000[i].stV.dY = vECI(4);
-            stSatPos.vJ2000[i].stV.dZ = vECI(5);
-
-            CCoorSys::J20002ECF(dMJDCal,vECI,vECF);
-
-            stSatPos.vTimes[i] = dMJDCal;
-
-            stSatPos.vECF[i].stP.dX = vECF(0);
-            stSatPos.vECF[i].stP.dY = vECF(1);
-            stSatPos.vECF[i].stP.dZ = vECF(2);
-            stSatPos.vECF[i].stV.dX = vECF(3);
-            stSatPos.vECF[i].stV.dY = vECF(4);
-            stSatPos.vECF[i].stV.dZ = vECF(5);
-
-            GisMath::XYZ2LBH(vECF(0),vECF(1),vECF(2),
-                             stSatPos.vLLA[i].dX,stSatPos.vLLA[i].dY,stSatPos.vLLA[i].dZ);
-            stSatPos.vLLA[i].dX *= DR2D;
-            stSatPos.vLLA[i].dY *= DR2D;
-        }
-    }
-
-    if(nTimeLenMs % nStepMs != 0)
-    {
-        vECI = tmpKepler.CalPV((dMJDEnd-dMJDEpoch)*DAYSEC);
-        if(vECI)
-        {
-            stSatPos.vJ2000[nCount+1].stP.dX = vECI(0);
-            stSatPos.vJ2000[nCount+1].stP.dY = vECI(1);
-            stSatPos.vJ2000[nCount+1].stP.dZ = vECI(2);
-            stSatPos.vJ2000[nCount+1].stV.dX = vECI(3);
-            stSatPos.vJ2000[nCount+1].stV.dY = vECI(4);
-            stSatPos.vJ2000[nCount+1].stV.dZ = vECI(5);
-
-            CCoorSys::J20002ECF(dMJDEnd,vECI,vECF);
-
-            stSatPos.vTimes[nCount+1] = dMJDEnd;
-
-            stSatPos.vECF[nCount+1].stP.dX = vECF(0);
-            stSatPos.vECF[nCount+1].stP.dY = vECF(1);
-            stSatPos.vECF[nCount+1].stP.dZ = vECF(2);
-            stSatPos.vECF[nCount+1].stV.dX = vECF(3);
-            stSatPos.vECF[nCount+1].stV.dY = vECF(4);
-            stSatPos.vECF[nCount+1].stV.dZ = vECF(5);
-
-            GisMath::XYZ2LBH(vECF(0),vECF(1),vECF(2),
-                             stSatPos.vLLA[nCount+1].dX,stSatPos.vLLA[nCount+1].dY,stSatPos.vLLA[nCount+1].dZ);
-            stSatPos.vLLA[nCount+1].dX *= DR2D;
-            stSatPos.vLLA[nCount+1].dY *= DR2D;
-        }
-    }
-
-    return(true);
+    output = std::move(result);
+    return true;
+}
 }
 
-/// 根据两行星历计算轨道
-bool SGP4(const BJTime &stStartTime, const BJTime &stEndTime, unsigned int nStepMs,
-          const string& sLine1, const string& sLine2, SatellitePos &stSatPos)
+bool SatelliteToolKitDetail::TwoBodyMilliseconds(const BJTime& start, const BJTime& end,
+                                                unsigned int stepMs, const Kepler& elements,
+                                                SatellitePos& output)
 {
-    double dMJDStart,dMJDEnd;
-
-    /// 判断时间是否有效
-    if(!JudgeTimeValid(stStartTime,stEndTime,dMJDStart,dMJDEnd))
+    CDate epoch = ToDate(elements.stEpoch);
+    CDate begin = ToDate(start);
+    if (!epoch || !begin)
     {
-        return(false);
+        output = SatellitePos{};
+        return false;
     }
-
-    CSGP4 calSGP4(sLine1,sLine2);
-    if(!calSGP4)
-    {
-        return(false);
-    }
-
-    double dMJDStep = (nStepMs/1000.0)*SECDAY,
-           dMJDCal = dMJDStart;
-
-
-
-    CVector vTEME(6),vECI(6),vECF(6);
-
-    /// 清空原有的数据
-    stSatPos.stStart = stStartTime;
-    stSatPos.stEnd = stEndTime;
-    stSatPos.uStepMs = nStepMs;
-    stSatPos.vJ2000.clear();
-    stSatPos.vECF.clear();
-    stSatPos.vTimes.clear();
-
-    double dSpace = dMJDEnd - dMJDStart;
-    long long nTimeLenMs = dSpace * DAYSEC * (long long) 1000.0 + 0.5;
-
-    //long long nStepMs = nStep * 1000;
-    long long nCount = nTimeLenMs / nStepMs;
-
-    if(nTimeLenMs % nStepMs != 0)
-    {
-        stSatPos.vJ2000.resize(nCount+2);
-        stSatPos.vECF.resize(nCount+2);
-        stSatPos.vTimes.resize(nCount+2);
-        stSatPos.vLLA.resize(nCount+2);
-    }
-    else
-    {
-        stSatPos.vJ2000.resize(nCount+1);
-        stSatPos.vECF.resize(nCount+1);
-        stSatPos.vTimes.resize(nCount+1);
-        stSatPos.vLLA.resize(nCount+1);
-    }
-
-    for(int i=0;i<=nCount;++i,dMJDCal = dMJDStart + i *dMJDStep)
-    {
-        vTEME = calSGP4.CalPV(dMJDCal);
-        if(vTEME)
-        {
-            CCoorSys::TEME2J2000(dMJDCal,vTEME,vECI);
-            stSatPos.vJ2000[i].stP.dX = vECI(0);
-            stSatPos.vJ2000[i].stP.dY = vECI(1);
-            stSatPos.vJ2000[i].stP.dZ = vECI(2);
-            stSatPos.vJ2000[i].stV.dX = vECI(3);
-            stSatPos.vJ2000[i].stV.dY = vECI(4);
-            stSatPos.vJ2000[i].stV.dZ = vECI(5);
-
-            CCoorSys::TEME2ECF(dMJDCal,vTEME,vECF);
-
-            stSatPos.vTimes[i] = dMJDCal;
-
-            stSatPos.vECF[i].stP.dX = vECF(0);
-            stSatPos.vECF[i].stP.dY = vECF(1);
-            stSatPos.vECF[i].stP.dZ = vECF(2);
-            stSatPos.vECF[i].stV.dX = vECF(3);
-            stSatPos.vECF[i].stV.dY = vECF(4);
-            stSatPos.vECF[i].stV.dZ = vECF(5);
-
-            GisMath::XYZ2LBH(vECF(0),vECF(1),vECF(2),
-                             stSatPos.vLLA[i].dX,stSatPos.vLLA[i].dY,stSatPos.vLLA[i].dZ);
-            stSatPos.vLLA[i].dX *= DR2D;
-            stSatPos.vLLA[i].dY *= DR2D;
-        }
-    }
-
-    if(nTimeLenMs % nStepMs != 0)
-    {
-        vTEME = calSGP4.CalPV(dMJDEnd);
-
-        if(vTEME)
-        {
-            CCoorSys::TEME2J2000(dMJDEnd,vTEME,vECI);
-            stSatPos.vJ2000[nCount+1].stP.dX = vECI(0);
-            stSatPos.vJ2000[nCount+1].stP.dY = vECI(1);
-            stSatPos.vJ2000[nCount+1].stP.dZ = vECI(2);
-            stSatPos.vJ2000[nCount+1].stV.dX = vECI(3);
-            stSatPos.vJ2000[nCount+1].stV.dY = vECI(4);
-            stSatPos.vJ2000[nCount+1].stV.dZ = vECI(5);
-
-            CCoorSys::TEME2ECF(dMJDEnd,vTEME,vECF);
-
-            stSatPos.vTimes[nCount+1] = dMJDEnd;
-
-            stSatPos.vECF[nCount+1].stP.dX = vECF(0);
-            stSatPos.vECF[nCount+1].stP.dY = vECF(1);
-            stSatPos.vECF[nCount+1].stP.dZ = vECF(2);
-            stSatPos.vECF[nCount+1].stV.dX = vECF(3);
-            stSatPos.vECF[nCount+1].stV.dY = vECF(4);
-            stSatPos.vECF[nCount+1].stV.dZ = vECF(5);
-
-            GisMath::XYZ2LBH(vECF(0),vECF(1),vECF(2),
-                             stSatPos.vLLA[nCount+1].dX,stSatPos.vLLA[nCount+1].dY,stSatPos.vLLA[nCount+1].dZ);
-            stSatPos.vLLA[nCount+1].dX *= DR2D;
-            stSatPos.vLLA[nCount+1].dY *= DR2D;
-        }
-    }
-
-    return(true);
+    const double beginSeconds = (begin.GetMJD()-epoch.GetMJD())*DAYSEC;
+    CKepler orbit(elements.dA,elements.dE,elements.dI,
+                   elements.dRAAN,elements.dMA,elements.dW);
+    return SampleOrbit(start,end,stepMs,output,
+        [&](double mjd, double elapsed, CVector& j2000, CVector& ecf) {
+            j2000 = orbit.CalPV(beginSeconds+elapsed);
+            return j2000.Size() == 6 && CCoorSys::J20002ECF(mjd,j2000,ecf);
+        });
 }
 
+/// Public TwoBody takes seconds; the result and internal grid use milliseconds.
+bool TwoBody(const BJTime& start, const BJTime& end, unsigned int step,
+             const Kepler& elements, SatellitePos& output)
+{
+    if (step > (std::numeric_limits<unsigned int>::max)()/1000)
+    {
+        output = SatellitePos{};
+        return false;
+    }
+    return SatelliteToolKitDetail::TwoBodyMilliseconds(start,end,step*1000,elements,output);
+}
+
+/// SGP4 keeps its TEME-to-J2000 and TEME-to-ECF conversion paths.
+bool SGP4(const BJTime& start, const BJTime& end, unsigned int stepMs,
+          const string& line1, const string& line2, SatellitePos& output)
+{
+    CSGP4 orbit(line1,line2);
+    if (!orbit)
+    {
+        output = SatellitePos{};
+        return false;
+    }
+    return SampleOrbit(start,end,stepMs,output,
+        [&](double mjd, double, CVector& j2000, CVector& ecf) {
+            const CVector teme = orbit.CalPV(mjd);
+            return teme.Size() == 6 && CCoorSys::TEME2J2000(mjd,teme,j2000) &&
+                   CCoorSys::TEME2ECF(mjd,teme,ecf);
+        });
+}
 /// 生成卫星星座
 vector<Satellite_Element> CreateConstellatory(Satellite_Element satTemplet,
                                               int nPlanes,
@@ -301,31 +164,25 @@ vector<Satellite_Element> CreateConstellatoryBase(Satellite_Element satTemplet,
         break;
     case SAT_PV:
     {
-        Math::CVector vPV(6);
-        vPV(0) = satTemplet.stSatPV.stPV.stP.dX;
-        vPV(1) = satTemplet.stSatPV.stPV.stP.dY;
-        vPV(2) = satTemplet.stSatPV.stPV.stP.dZ;
-        vPV(3) = satTemplet.stSatPV.stPV.stV.dX;
-        vPV(4) = satTemplet.stSatPV.stPV.stV.dY;
-        vPV(5) = satTemplet.stSatPV.stPV.stV.dZ;
+        Math::CVector vPV = SatelliteToolKitDetail::PVToVector(satTemplet.stSatPV.stPV);
         kepler = Satellite::CKepler::ClassicalElements(GM_Earth,vPV);
     }
         break;
     case SAT_TWOBODY:
-        kepler(0) = satTemplet.stKepler.dA;
-        kepler(1) = satTemplet.stKepler.dE;
-        kepler(2) = satTemplet.stKepler.dI;
-        kepler(3) = satTemplet.stKepler.dRAAN;
-        kepler(4) = satTemplet.stKepler.dW;
-        kepler(5) = satTemplet.stKepler.dMA;
+        kepler = SatelliteToolKitDetail::KeplerToVector(satTemplet.stKepler);
         break;
+    default:
+        return {};
     }
+
+    if (kepler.Size() != 6)
+        return {};
 
     vSatElement.reserve(nPlanes*nNumSats);
     Math::CVector tempKepler(kepler);
 
     Satellite_Element tmpSatellite = satTemplet;
-    char tleOut[2][73];
+    char tleOut[2][73]{};
     for(int i=0;i<nPlanes;++i)
     {
         for(int j=0; j<nNumSats; ++j)
@@ -339,32 +196,22 @@ vector<Satellite_Element> CreateConstellatoryBase(Satellite_Element satTemplet,
             switch (tmpSatellite.elemType)
             {
             case SAT_TLE:
-                Satellite::CKepler::Classical2TLE(tempKepler,tmpSGP4.GetTLEEpoch()+DJM0,99,tleOut);
-                tmpSatellite.stTLE.sLine1=std::string(tleOut[0],73);
-                tmpSatellite.stTLE.sLine1=std::string(tleOut[1],73);
+                if (!Satellite::CKepler::Classical2TLE(tempKepler,tmpSGP4.GetTLEEpoch()+DJM0,99,tleOut))
+                    return {};
+                tmpSatellite.stTLE.sLine1=std::string(tleOut[0]);
+                tmpSatellite.stTLE.sLine2=std::string(tleOut[1]);
                 break;
             case SAT_PV:
             {
                 Math::CVector vPV = Satellite::CKepler::State(GM_Earth,tempKepler);
-                if(vPV)
-                {
-                    tmpSatellite.stSatPV.stPV.stP.dX=vPV(0);
-                    tmpSatellite.stSatPV.stPV.stP.dY=vPV(1);
-                    tmpSatellite.stSatPV.stPV.stP.dZ=vPV(2);
-                    tmpSatellite.stSatPV.stPV.stV.dX=vPV(3);
-                    tmpSatellite.stSatPV.stPV.stV.dY=vPV(4);
-                    tmpSatellite.stSatPV.stPV.stV.dZ=vPV(5);
-                }
+                if (vPV.Size() != 6)
+                    return {};
+                tmpSatellite.stSatPV.stPV = SatelliteToolKitDetail::VectorToPV(vPV);
             }
                 break;
             case SAT_TWOBODY:
             {
-                tmpSatellite.stKepler.dA=tempKepler(0);
-                tmpSatellite.stKepler.dE=tempKepler(1);
-                tmpSatellite.stKepler.dI=tempKepler(2);
-                tmpSatellite.stKepler.dRAAN=tempKepler(3);
-                tmpSatellite.stKepler.dW=tempKepler(4);
-                tmpSatellite.stKepler.dMA=tempKepler(5);
+                tmpSatellite.stKepler = SatelliteToolKitDetail::VectorToKepler(tempKepler,satTemplet.stKepler.stEpoch);
             }
                 break;
             }
@@ -375,95 +222,61 @@ vector<Satellite_Element> CreateConstellatoryBase(Satellite_Element satTemplet,
     return(vSatElement);
 }
 
+/// Shared instantaneous J2000 state, preserving each model and its epoch.
+bool SatelliteToolKitDetail::J2000State(const Satellite_Element& elements,
+                                       const BJTime& time, CVector& state)
+{
+    state.Resize(0);
+    CDate date = ToDate(time);
+    if (!date)
+        return false;
+    CVector result;
+    switch (elements.elemType)
+    {
+    case SAT_TLE:
+    {
+        CSGP4 orbit(elements.stTLE.sLine1,elements.stTLE.sLine2);
+        if (!orbit)
+            return false;
+        const CVector teme = orbit.CalPV(date.GetMJD());
+        if (teme.Size() != 6 || !CCoorSys::TEME2J2000(date.GetMJD(),teme,result))
+            return false;
+        break;
+    }
+    case SAT_TWOBODY:
+    case SAT_PV:
+    {
+        const bool fromPV = elements.elemType == SAT_PV;
+        CDate epoch = ToDate(fromPV ? elements.stSatPV.stEpoch : elements.stKepler.stEpoch);
+        if (!epoch)
+            return false;
+        CVector kepler = fromPV ? CKepler::ClassicalElements(GM_Earth,PVToVector(elements.stSatPV.stPV))
+                               : KeplerToVector(elements.stKepler);
+        if (kepler.Size() != 6)
+            return false;
+        result = CKepler::State(GM_Earth,kepler,(date.GetMJD()-epoch.GetMJD())*DAYSEC);
+        break;
+    }
+    default:
+        return false;
+    }
+    if (result.Size() != 6)
+        return false;
+    for (int i=0; i<6; ++i)
+        if (!std::isfinite(result(i)))
+            return false;
+    state = std::move(result);
+    return true;
+}
+
 /// 根据距离计算碎片
 vector<Kepler> CallDeribs(int nNum,const BJTime& stInsertTime,const Satellite_Element& originOribit,double dDistance)
 {
     vector<Kepler> vTempKepler;
-    PV satPV;
-
-    /// 构建历元时间
-    Aerospace::CDate dateNow(stInsertTime.nYear,stInsertTime.uMonth,stInsertTime.uDay,
-                             stInsertTime.uHour,stInsertTime.uMinute,
-                             static_cast<double>(stInsertTime.uSecond)
-                             +static_cast<double>(stInsertTime.uMSecond)*0.001);
-
-    double dMJD = dateNow.GetMJD();
     Math::CVector vECI;
-
-
-    switch(originOribit.elemType)
-    {
-    case SAT_TLE:
-    {
-        Satellite::CSGP4 calSGP4(originOribit.stTLE.sLine1,originOribit.stTLE.sLine2);
-        if(!calSGP4)
-        {
-            return(vTempKepler);
-        }
-
-        CCoorSys::TEME2J2000(dMJD,calSGP4.CalPV(dMJD),vECI);
-        if(vECI)
-        {
-            satPV.stP.dX = vECI(0);
-            satPV.stP.dY = vECI(1);
-            satPV.stP.dZ = vECI(2);
-
-            satPV.stV.dX = vECI(3);
-            satPV.stV.dY = vECI(4);
-            satPV.stV.dZ = vECI(5);
-        }
-    }
-        break;
-    case SAT_TWOBODY:
-    {
-        Aerospace::CDate dateEpoch(originOribit.stKepler.stEpoch.nYear,originOribit.stKepler.stEpoch.uMonth,
-                                   originOribit.stKepler.stEpoch.uDay,originOribit.stKepler.stEpoch.uHour,
-                                   originOribit.stKepler.stEpoch.uMinute,
-                                   static_cast<double>(originOribit.stKepler.stEpoch.uSecond)
-                                   +static_cast<double>(originOribit.stKepler.stEpoch.uMSecond)*0.001);
-        CVector vKepler(originOribit.stKepler.dA,originOribit.stKepler.dE,originOribit.stKepler.dI,
-                        originOribit.stKepler.dRAAN,originOribit.stKepler.dW,originOribit.stKepler.dMA);
-        vECI = Satellite::CKepler::State(GM_Earth,vKepler,(dMJD-dateEpoch.GetMJD())*DAYSEC);
-        if(vECI)
-        {
-            satPV.stP.dX = vECI(0);
-            satPV.stP.dY = vECI(1);
-            satPV.stP.dZ = vECI(2);
-
-            satPV.stV.dX = vECI(3);
-            satPV.stV.dY = vECI(4);
-            satPV.stV.dZ = vECI(5);
-        }
-    }
-        break;
-    case SAT_PV:
-    {
-        Aerospace::CDate dateEpoch(originOribit.stSatPV.stEpoch.nYear,originOribit.stSatPV.stEpoch.uMonth,
-                                   originOribit.stSatPV.stEpoch.uDay,originOribit.stSatPV.stEpoch.uHour,
-                                   originOribit.stSatPV.stEpoch.uMinute,
-                                   static_cast<double>(originOribit.stSatPV.stEpoch.uSecond)
-                                   +static_cast<double>(originOribit.stSatPV.stEpoch.uMSecond)*0.001);
-
-        CVector vPV(originOribit.stSatPV.stPV.stP.dX,originOribit.stSatPV.stPV.stP.dY,
-                    originOribit.stSatPV.stPV.stP.dZ,originOribit.stSatPV.stPV.stV.dX,
-                    originOribit.stSatPV.stPV.stV.dY,originOribit.stSatPV.stPV.stV.dZ);
-        vECI = Satellite::CKepler::State(GM_Earth,Satellite::CKepler::ClassicalElements(
-                                             GM_Earth, vPV),(dMJD-dateEpoch.GetMJD())*DAYSEC);
-        if(vECI)
-        {
-            satPV.stP.dX = vECI(0);
-            satPV.stP.dY = vECI(1);
-            satPV.stP.dZ = vECI(2);
-
-            satPV.stV.dX = vECI(3);
-            satPV.stV.dY = vECI(4);
-            satPV.stV.dZ = vECI(5);
-        }
-    }
-        break;
-    }
-
-    Kepler tmpKepler;
+    if (!SatelliteToolKitDetail::J2000State(originOribit,stInsertTime,vECI))
+        return vTempKepler;
+    const CMatrix satMatrix = CalSatMatrix(vECI);
     Math::CVector vLocal(3),vNewV(3),vGlobal(3),vKepler(6);
 
     srand(clock());
@@ -472,7 +285,7 @@ vector<Kepler> CallDeribs(int nNum,const BJTime& stInsertTime,const Satellite_El
     {
         vLocal = Math::CVector(1,0,0) * Math::CVecMat::R_z(D2PI*(rand()%100/99.));
         /// 计算位置
-        vGlobal = vLocal * CalSatMatrix(satPV);
+        vGlobal = vLocal * satMatrix;
         vGlobal.Normalize();
 
         vNewV = vGlobal * dDistance * (rand()%100/99.);
@@ -486,14 +299,9 @@ vector<Kepler> CallDeribs(int nNum,const BJTime& stInsertTime,const Satellite_El
         vECI(5) = vNewV(2);
 
         vKepler = Satellite::CKepler::ClassicalElements(GM_Earth, vECI);
-        tmpKepler.stEpoch = stInsertTime;
-        tmpKepler.dA = vKepler(0);
-        tmpKepler.dE = vKepler(1);
-        tmpKepler.dI = vKepler(2);
-        tmpKepler.dRAAN = vKepler(3);
-        tmpKepler.dW = vKepler(4);
-        tmpKepler.dMA = vKepler(5);
-        vTempKepler.push_back(tmpKepler);
+        if (vKepler.Size() != 6)
+            return {};
+        vTempKepler.push_back(SatelliteToolKitDetail::VectorToKepler(vKepler,stInsertTime));
     }
     return(vTempKepler);
 }

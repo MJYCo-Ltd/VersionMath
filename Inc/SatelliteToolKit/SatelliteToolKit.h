@@ -25,8 +25,8 @@ void SATELLITETOOLKIT_EXPORT CloseSatelliteToolKit();
  * @param stEndTime   结束时间
  * @param nStep       计算步长 [秒]
  * @param stKepler    开普勒六根数
- * @param stSatPos    计算出来的卫星轨道数据
- * @return
+ * @param stSatPos    轨道数据，uStepMs 以毫秒记录，包含起点和终点各一次
+ * @return 失败时返回 false 并清空 stSatPos
  */
 bool SATELLITETOOLKIT_EXPORT TwoBody(const BJTime& stStartTime,
                                      const BJTime& stEndTime,
@@ -38,11 +38,11 @@ bool SATELLITETOOLKIT_EXPORT TwoBody(const BJTime& stStartTime,
  * @brief 根据两行星历计算卫星轨道
  * @param stStartTime 开始计算时间
  * @param stEndTime   结束时间
- * @param nStep       计算步长 [毫秒]
+ * @param nStepMs     计算步长 [毫秒]
  * @param sLine1       第一行星历
  * @param sLine2       第二行星历
- * @param stSatPos    计算出来的卫星轨道数据
- * @return
+ * @param stSatPos    轨道数据，uStepMs 以毫秒记录，包含起点和终点各一次
+ * @return 失败时返回 false 并清空 stSatPos
  */
 bool SATELLITETOOLKIT_EXPORT SGP4(const BJTime& stStartTime,
                                   const BJTime& stEndTime,
@@ -79,14 +79,14 @@ double SATELLITETOOLKIT_EXPORT CalSolarAltitude(const BJTime& stTime,const Pos& 
  * @brief 计算卫星相对地面可见弧段
  * @param stStartTime  开始时间     [北京时间]
  * @param stEndTime    结束时间     [北京时间]
- * @param stSatElement  卫星根数数据
- * @param stPos        地面站位置 经度、纬度、高度 [rad,rad,m]
+ * @param stSatElement  使用其中的 TLE 数据
+ * @param stPos        地面站经度、纬度 [度]，沿用椭球面高度 0 米
  * @param emRotate     载荷旋转顺序
- * @param stPRY        载荷旋转角度  [rad,rad,rad][绕X轴旋转,绕Y轴旋转,绕Z轴旋转]
- * @param fHAngle      水平视角     [rad] X轴方向
- * @param fVangle      垂直视角     [rad] Y轴方向
+ * @param satPRY       载荷旋转角度  [rad,rad,rad][绕X轴旋转,绕Y轴旋转,绕Z轴旋转]
+ * @param dHAngle      水平视角     [rad] X轴方向
+ * @param dVAngle      垂直视角     [rad] Y轴方向
  * @param emType       形状类型
- * @return
+ * @return 按时间排序的可见弧段。此重载历史上用 BJTime 字段存放 UTC，持续时间以秒计。
  */
 std::vector<Period> SATELLITETOOLKIT_EXPORT VisiblePeriod(const BJTime& stStartTime,
                                                      const BJTime& stEndTime,

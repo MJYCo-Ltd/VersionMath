@@ -3,11 +3,12 @@
 //////////////////////////////////////////////////////////////////////
 #include <fstream>
 #include <cstring>
+#include <cmath>
 using namespace std;
 #include <Satellite/IRESInfo.h>
 #include <Math/Intpol.h>
 #include "sofa.h"
-#include "sofam.h"
+#include <VersionMathCommon.h>
 
 //////////////////////////////////////////////////////////////////////
 // Construction/Destruction
@@ -108,14 +109,21 @@ bool CIRESInfo::Init(const string& strFileName)
 
 bool CIRESInfo::GetBulletinB(double dMJD,BulletinB& bulletinB) const
 {
+    bulletinB = BulletinB{};
     /// 如果数据为空 则返回 空值
-    if(0 == m_unCount || dMJD < m_vMJD[0] || dMJD > m_vMJD[m_unCount-1])
+    if(!std::isfinite(dMJD) || 0 == m_unCount || dMJD < m_vMJD[0] || dMJD > m_vMJD[m_unCount-1])
     {
         return false;
     }
 
 
-    if (m_unCount == 2)
+    if (m_unCount == 1)
+    {
+        bulletinB.dPX = m_vPx[0];
+        bulletinB.dPY = m_vPy[0];
+        bulletinB.dUT1_UTC = m_vUt1_Utc[0];
+    }
+    else if (m_unCount == 2)
     {
         bulletinB.dPX = Intpol::ItLagrange(2,&m_vMJD[0],
                 &m_vPx[0],dMJD);

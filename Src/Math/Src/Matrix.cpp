@@ -5,6 +5,8 @@
 #include <Math/Matrix.h>
 #include <Math/Vector.h>
 #include <Math/MemPool.h>
+#include <sofa.h>
+#include "../Inc/VectorMatrix3.h"
 using namespace std;
 using namespace Math;
 static double sBuffer[9]={1,0,0,0,1,0,0,0,1};
@@ -225,7 +227,7 @@ bool CMatrix::IsId() const
             else
             {
                 /// 其他位置的值 为 0.0
-                if(0.0 == m_ppdM[i][j])
+                if(0.0 != m_ppdM[i][j])
                 {
                     return(false);
                 }
@@ -240,25 +242,9 @@ bool CMatrix::Translate(const CVector &vIn, CVector &vOut) const
 {
     if(vIn.Size() > 2 && 3 == m_unCol && 3 == m_unRow)
     {
-        unsigned int nCount = vIn.Size() / 3;
-        double dvX,dvY,dvZ;
-
-        /// 如果输出大小不足以存储则扩展空间
-        if(vOut.Size() < nCount*3)
-        {
-            vOut.Resize(nCount*3);
-        }
-
-        for(unsigned int i=0,j=0;i<nCount;++i,j+=3)
-        {
-            dvX = vIn(j);
-            dvY = vIn(j+1);
-            dvZ = vIn(j+2);
-            vOut(j)   = m_ppdM[0][0]*dvX + m_ppdM[0][1]*dvY + m_ppdM[0][2]*dvZ;
-            vOut(j+1) = m_ppdM[1][0]*dvX + m_ppdM[1][1]*dvY + m_ppdM[1][2]*dvZ;
-            vOut(j+2) = m_ppdM[2][0]*dvX + m_ppdM[2][1]*dvY + m_ppdM[2][2]*dvZ;
-        }
-
+        double matrix[3][3];
+        Detail::CopyMatrix3(*this,matrix);
+        Detail::TransformVectors3(matrix,vIn,vOut);
         return(true);
     }
     else
@@ -469,6 +455,13 @@ bool CMatrix::operator +=(const CMatrix& rM)
         return(false);
     };
 
+    if (m_unRow == 3 && m_unCol == 3)
+    {
+        for (unsigned int i=0; i<3; ++i)
+            iauPpp(m_ppdM[i],rM.m_ppdM[i],m_ppdM[i]);
+        return true;
+    }
+
     /// 进行加法运算
     for (unsigned int i=0; i<m_unRow; ++i)
     {
@@ -489,6 +482,13 @@ bool CMatrix::operator -=(const CMatrix& rM)
         cerr << "ERROR: Incompatible shape in Matrix operator-=(Matrix)" << endl;
         return(false);
     };
+
+    if (m_unRow == 3 && m_unCol == 3)
+    {
+        for (unsigned int i=0; i<3; ++i)
+            iauPmp(m_ppdM[i],rM.m_ppdM[i],m_ppdM[i]);
+        return true;
+    }
 
     /// 进行各值取反
     for (unsigned int i=0; i<m_unRow; ++i)
@@ -552,6 +552,13 @@ CMatrix& CMatrix::operator /= (const double value)
 
 CMatrix& CMatrix::operator *=(const double value)
 {
+    if (m_unRow == 3 && m_unCol == 3)
+    {
+        for (unsigned int i=0; i<3; ++i)
+            iauSxp(value,m_ppdM[i],m_ppdM[i]);
+        return (*this);
+    }
+
     /// 将所有的元素进行 缩放
     for(unsigned int i=0; i<m_unRow; ++i)
     {

@@ -1,16 +1,22 @@
+SOFA_INCLUDE = $$PWD/../Inc/Math/Sofa
+INCLUDEPATH *= $$PWD/../Inc $$SOFA_INCLUDE
+
 win32{
-    INCLUDEPATH *= $$PWD/../Inc
-    LIBS *= -L$$PWD/../Lib
     QMAKE_CXXFLAGS += -utf-8
     QMAKE_CXXFLAGS += /wd"4100"
     RC_FILE = Src/$${TARGET}_Version.rc
 
-    contains(TEMPLATE,"lib"){
+    # An isolated build must link and run against the same DLLs it just built.
+    !isEmpty(VERSIONMATH_OUT) {
+        DESTDIR = $$VERSIONMATH_OUT
+        LIBS *= -L$$quote($$VERSIONMATH_OUT)
+    } else:contains(TEMPLATE,"lib"){
         DLLDESTDIR = $$PWD/../../Bin
         DESTDIR = $$PWD/../Lib
     }else{
         DESTDIR = $$PWD/../../Bin
     }
+    isEmpty(VERSIONMATH_OUT): LIBS *= -L$$PWD/../Lib
 }
 
 contains(SDK_CONFIG,MATH){

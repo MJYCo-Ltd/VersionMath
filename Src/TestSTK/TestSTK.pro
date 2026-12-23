@@ -4,9 +4,14 @@ CONFIG -= app_bundle
 CONFIG -= qt
 
 SDK_PATH=$$PWD/../..
-SDK_CONFIG *= MATH GIS_MATH SATELLITE_TOOL_KIT SATELLITE
+SDK_CONFIG *= MATH
+sofa_test {
+    TARGET = TestSOFA
+    SOURCES += Src/t_sofa_c.c
+} else {
+    SDK_CONFIG *= GIS_MATH SATELLITE_TOOL_KIT SATELLITE
+    SOURCES += Src/main.cpp \
+               Src/Regression.cpp
+}
 include($$PWD/../VersionMath.pri)
-# 配置依赖的算法、及头文件
-
-SOURCES += \
-        Src/main.cpp
+sofa_test: RC_FILE =

@@ -1,4 +1,4 @@
-﻿#include <cstring>
+#include <cstring>
 #include <cmath>
 using namespace std;
 #include <Math/Vector.h>
@@ -95,299 +95,109 @@ double Intpol::ItNewton(int nNum, const double *pdX, const double *pdY, double d
     return (dY0);
 }
 
-/// 三次样条插值
-double Intpol::ItCubicSpline(int nNum, const double *pdX, const double *pdY, double dX0)
+namespace {
+// Both public overloads share the original endpoint equations and nonuniform
+// interior weights. Factor the node matrix once, then reuse one RHS per axis.
+template<typename Sample, typename Store>
+bool CubicSpline(int count, const double* nodes, unsigned int dimensions, double query,
+                 Sample sample, Store store)
 {
-
-    if(nNum <2)
+    if(count < 2 || !nodes || !std::isfinite(query))
+        return false;
+    for(int i = 0; i < count; ++i)
     {
-        return(0.0);
+        if(!std::isfinite(nodes[i]) ||
+           (i > 0 && (!(nodes[i] > nodes[i-1]) || !std::isfinite(nodes[i]-nodes[i-1]))))
+            return false;
+    }
+    if(!std::isfinite(nodes[count-1]-nodes[0]))
+        return false;
+
+    int interval = 0;
+    while(interval < count-1 && nodes[interval] < query)
+        ++interval;
+    if(query <= nodes[0] || query >= nodes[count-1] || query == nodes[interval])
+    {
+        for(unsigned int axis = 0; axis < dimensions; ++axis)
+            store(axis,sample(interval,axis));
+        return true;
     }
 
-    /// i 作为循环索引
-    /// nIndex作为保存所求所在的区域
-    int i(0),nIndex(0);
-
-    /// 防止越界
-    if(pdX[0] >= dX0)
+    vector<double> workspace(size_t(count)*6);
+    double* distance = workspace.data();
+    double* step = distance + count;
+    double* lower = step + count;
+    double* upper = lower + count;
+    double* pivot = upper + count;
+    double* coefficient = pivot + count;
+    distance[0] = step[0] = lower[0] = upper[0] = 0.;
+    pivot[0] = 2.;
+    for(int i = 1; i < count; ++i)
     {
-        return(pdY[0]);
+        step[i] = nodes[i]-nodes[i-1];
+        distance[i] = distance[i-1] + step[i];
     }
-
-    /// 防止越界
-    if(pdX[nNum - 1] <= dX0)
+    for(int i = 1; i < count-1; ++i)
     {
-        return(pdY[nNum-1]);
+        lower[i] = step[i]/(step[i]+step[i+1]);
+        pivot[i] = 2.-lower[i]*upper[i-1];
+        upper[i] = (1.-lower[i])/pivot[i];
     }
+    lower[count-1] = 0.;
+    pivot[count-1] = 2.;
 
-    /// 查找时间落在哪个区域中
-    for(i = 1; i<nNum; ++i)
+    const double offset = query-nodes[0];
+    for(unsigned int axis = 0; axis < dimensions; ++axis)
     {
-        if(dX0 == pdX[i])
+        coefficient[0] = (3.*(sample(1,axis)-sample(0,axis))/step[1])/pivot[0];
+        for(int i = 1; i < count; ++i)
         {
-            return(pdY[i]);
+            const double rhs = i == count-1
+                ? 3.*(sample(i,axis)-sample(i-1,axis))/step[i]
+                : 3.*((1.-lower[i])*(sample(i,axis)-sample(i-1,axis))/step[i]
+                    + lower[i]*(sample(i+1,axis)-sample(i,axis))/step[i+1]);
+            coefficient[i] = (rhs-lower[i]*coefficient[i-1])/pivot[i];
         }
+        for(int i = count-2; i >= 0; --i)
+            coefficient[i] -= upper[i]*coefficient[i+1];
 
-        if(dX0 > pdX[i-1] && dX0<pdX[i])
-        {
-            nIndex = i;
-            break;
-        }
+        const double left = offset-distance[interval-1];
+        const double right = distance[interval]-offset;
+        const double h = step[interval];
+        store(axis,coefficient[interval-1]*right*right*left/(h*h)
+            -coefficient[interval]*left*left*right/(h*h)
+            +sample(interval-1,axis)*right*right*(2.*left+h)/(h*h*h)
+            +sample(interval,axis)*left*left*(2.*right+h)/(h*h*h));
     }
-
-    /// 如果值没有在边界点上，进行三次样条插值
-    double* dis = CMemPool::GetInstance()->Create<double>(nNum); /// 保存当前点到第一个点的距离
-    double* H   = CMemPool::GetInstance()->Create<double>(nNum); /// 保存相邻两点间距离
-    double dTempX0 = dX0-pdX[0];
-
-    /// 初始化第一个点
-    dis[0] = 0.0 ;
-    H[0]   = 0.0;
-
-    //========== 遍历关键点计算相邻两点间的时间  ========================
-    for(i = 0 ; i < nNum-1 ; ++i)
-    {
-        double dTemp = pdX[i+1]-pdX[i];
-
-        dis[i+1] = dis[i]+dTemp;
-        H[i+1]=dTemp;
-    }
-    //================ END =========================================
-
-    double* A = CMemPool::GetInstance()->Create<double>(nNum); /// Miu
-    double* B = CMemPool::GetInstance()->Create<double>(nNum); /// 对角线
-    double* C = CMemPool::GetInstance()->Create<double>(nNum); /// Lanmida
-    double* D = CMemPool::GetInstance()->Create<double>(nNum); //
-    double* COEX = CMemPool::GetInstance()->Create<double>(nNum); // 保存X的
-    double* BTA = CMemPool::GetInstance()->Create<double>(nNum); // 二阶导
-    double* CTA = CMemPool::GetInstance()->Create<double>(nNum); // 一阶导
-
-    //================ 已知相邻两个关键点的时间差求比率 =================================================
-    for( i = 1 ; i < nNum-1 ; ++i)
-    {
-        A[i] = H[i] / (H[i]+H[i+1]); // 计算三点当前点的比率
-        B[i] = 2 ;
-        C[i] = 1 - A[i]; // 剩下的比率
-    }
-    A[0] = 1 ;
-    B[0] = 2 ;
-    C[0] = 0 ;
-    A[nNum-1] = 0 ;
-    B[nNum-1] = 2 ;
-    C[nNum-1] = 1 ;
-    //================ END  =================================================
-
-    /// get  coef of function " x = x(s) "
-    // 计算两个关键点之间关于X的曲线方程
-
-    //===================  X的D[] ===============================================
-    for( i = 1 ; i < nNum-1 ; ++i)
-    {
-        D[i] = 3*( C[i]*(pdY[i]-pdY[i-1])/H[i] + A[i]*(pdY[i+1]-pdY[i])/H[i+1] );
-    }
-
-    D[0]   =  3.0*(pdY[1]   - pdY[0])  /H[1];
-    D[nNum-1] =  3.0*(pdY[nNum-1] - pdY[nNum-2])/H[nNum-1];
-    //=================== X的D[] END ===============================================
-
-    //=================== X的BTA[]  ===============================================
-    BTA[0] = C[0] / B[0] ;
-    for( i = 1 ; i < nNum-1 ; ++i)
-    {
-        BTA[i] = C[i] / (B[i] - A[i]*BTA[i-1]);
-    }
-    //=================== X的BTA[] END ===============================================
-
-    //=================== X的CTA[]   ===============================================
-    CTA[0] = D[0] / B[0] ;
-    for( i = 1 ; i < nNum ; ++i)
-    {
-        CTA[i] = (D[i] - A[i]*CTA[i-1]) / (B[i] - A[i]*BTA[i-1]) ;
-    }
-    //=================== X的CTA[] END ===============================================
-
-    //===================  X的COEX[]  ===============================================
-    COEX[nNum-1] = CTA[nNum-1] ;
-    for( i = nNum-2 ; i >= 0 ; --i)
-    {
-        COEX[i] = CTA[i] - BTA[i]*COEX[i+1];
-    }
-    //=================== X的COEX[] END ===============================================
-
-    //=================== 根据方程系数计算各个段的插入点坐标 ==============================
-    double dResult =  COEX[nIndex-1]*(dis[nIndex]-dTempX0)*(dis[nIndex]-dTempX0)*(dTempX0-dis[nIndex-1])/(H[nIndex]*H[nIndex])
-                     -COEX[nIndex]*(dTempX0-dis[nIndex-1])*(dTempX0-dis[nIndex-1])*(dis[nIndex]-dTempX0)/(H[nIndex]*H[nIndex])
-                    +pdY[nIndex-1]*(dis[nIndex]-dTempX0)*(dis[nIndex]-dTempX0)*(2*(dTempX0-dis[nIndex-1])+H[nIndex])/(H[nIndex]*H[nIndex]*H[nIndex])
-                    +pdY[nIndex]*(dTempX0-dis[nIndex-1])*(dTempX0-dis[nIndex-1])*(2*(dis[nIndex]-dTempX0)+H[nIndex])/(H[nIndex]*H[nIndex]*H[nIndex]);
-
-
-    /// 释放内存
-    CMemPool::GetInstance()->Remove(dis);
-    CMemPool::GetInstance()->Remove(H);
-    CMemPool::GetInstance()->Remove(A);
-    CMemPool::GetInstance()->Remove(B);
-    CMemPool::GetInstance()->Remove(C);
-    CMemPool::GetInstance()->Remove(D);
-    CMemPool::GetInstance()->Remove(COEX);
-    CMemPool::GetInstance()->Remove(BTA);
-    CMemPool::GetInstance()->Remove(CTA);
-
-    return(dResult);
+    return true;
+}
 }
 
-CVector Intpol::ItCubicSpline(const vector<double> &vX, const vector<CVector> &vY, double dX)
+/// 三次样条插值
+double Intpol::ItCubicSpline(int nNum, const double* pdX, const double* pdY, double dX0)
 {
-    /// 定义一个临时变量，用于返回
-    CVector tmp;
+    double result = 0.;
+    if(pdY)
+        CubicSpline(nNum,pdX,1,dX0,
+            [pdY](int row, unsigned int) { return pdY[row]; },
+            [&result](unsigned int, double value) { result = value; });
+    return result;
+}
 
-    int nXSize = vX.size();
-    int nYSize = vY.size();
-    int nDim   = vY[0].Size();
-    /// 判断两个数组是否相等，不相等则直接退出
-    if(nXSize != nYSize || nXSize < 2 || nDim < 1)
+CVector Intpol::ItCubicSpline(const vector<double>& vX, const vector<CVector>& vY, double dX)
+{
+    if(vX.size() != vY.size() || vY.empty() || vY.front().Size() < 1)
+        return CVector();
+    const unsigned int dimensions = vY.front().Size();
+    for(const CVector& value : vY)
     {
-        return (tmp);
+        if(value.Size() != dimensions)
+            return CVector();
     }
-
-    /// i 作为循环索引
-    /// nIndex作为保存所求所在的区域
-    int i(0),nFind(0);
-
-    /// 防止越界
-    if(vX[0] >= dX)
-    {
-        return(vY[0]);
-    }
-
-    /// 防止越界
-    if(vX[nXSize-1] <= dX)
-    {
-        return(vY[nXSize-1]);
-    }
-
-    /// 查找时间落在哪个区域中
-    for(i = 1; i<nXSize; ++i)
-    {
-        if(dX == vX[i])
-        {
-            return(vY[i]);
-        }
-
-        if(dX > vX[i-1] && dX < vX[i])
-        {
-            nFind = i;
-            break;
-        }
-    }
-
-    double* dis = CMemPool::GetInstance()->Create<double>(nXSize); // 保存当前点到第一个点的距离
-    double* H   = CMemPool::GetInstance()->Create<double>(nXSize); // 保存相邻两点间距离
-    double dTempX = dX-vX[0];
-
-    // 初始化第一个点
-    dis[0] = 0.0 ;
-    H[0]   = 0.0;
-
-    //========== 遍历关键点计算相邻两点间的时间  ========================
-    for(i = 0 ; i < nXSize-1 ; ++i)
-    {
-        double dTemp = vX[i+1]-vX[i];
-
-        dis[i+1] = dis[i]+dTemp;
-        H[i+1]=dTemp;
-    }
-    //================ END =========================================
-
-    double* A = CMemPool::GetInstance()->Create<double>(nXSize); /// Miu
-    double* B = CMemPool::GetInstance()->Create<double>(nXSize); /// 对角线
-    double* C = CMemPool::GetInstance()->Create<double>(nXSize); /// Lanmida
-    double* D = CMemPool::GetInstance()->Create<double>(nXSize); //
-    double** COEX = CMemPool::GetInstance()->Create<double*>(nDim); // 保存X的
-    for(i=0; i<nDim; ++i)
-    {
-        COEX[i] = CMemPool::GetInstance()->Create<double>(nXSize);
-    }
-    double* BTA = CMemPool::GetInstance()->Create<double>(nXSize); // 二阶导
-    double* CTA = CMemPool::GetInstance()->Create<double>(nXSize); // 一阶导
-
-    //================ 已知相邻两个关键点的时间差求比率 =================================================
-    for( i = 1 ; i < nXSize-1 ; ++i)
-    {
-        A[i] = H[i] / (H[i]+H[i+1]); // 计算三点当前点的比率
-        B[i] = 2 ;
-        C[i] = 1 - A[i]; // 剩下的比率
-    }
-    A[0] = 1 ;
-    B[0] = 2 ;
-    C[0] = 0 ;
-    A[nXSize-1] = 0 ;
-    B[nXSize-1] = 2 ;
-    C[nXSize-1] = 1 ;
-    //================ END  =================================================
-
-    //=================== BTA[]  ===============================================
-    BTA[0] = C[0] / B[0] ;
-    for( i = 1 ; i < nXSize-1 ; ++i)
-    {
-        BTA[i] = C[i] / (B[i] - A[i]*BTA[i-1]);
-    }
-    //=================== BTA[] END ===============================================
-
-    /// 遍历各个维度的数据，进行计算
-    for(int nIndex = 0; nIndex<nDim; ++nIndex)
-    {
-        //===================  D[] ===============================================
-        for( i = 1 ; i < nXSize-1 ; ++i)
-        {
-            D[i] = 3*( C[i]*(vY[i](nIndex)-vY[i-1](nIndex))/H[i] + A[i]*(vY[i+1](nIndex)-vY[i](nIndex))/H[i+1] );
-        }
-
-        D[0]   =  3.0*(vY[1](nIndex)   - vY[0](nIndex))  /H[1];
-        D[nXSize-1] =  3.0*(vY[nXSize-1](nIndex) - vY[nXSize-2](nIndex))/H[nXSize-1];
-        //=================== D[] END ===============================================
-
-        //=================== CTA[]   ===============================================
-        CTA[0] = D[0] / B[0] ;
-        for( i = 1 ; i < nXSize ; ++i)
-        {
-            CTA[i] = (D[i] - A[i]*CTA[i-1]) / (B[i] - A[i]*BTA[i-1]) ;
-        }
-        //=================== CTA[] END ===============================================
-
-        //===================  COEX[]  ===============================================
-        COEX[nIndex][nXSize-1] = CTA[nXSize-1] ;
-        for( i = nXSize-2 ; i >= 0 ; --i)
-        {
-            COEX[nIndex][i] = CTA[i] - BTA[i]*COEX[nIndex][i+1];
-        }
-        //=================== COEX[] END ===============================================
-    }
-
-    tmp.Resize(nDim);
-    for(i=0; i<nDim; ++i)
-    {
-        tmp(i) =  COEX[i][nFind-1]*(dis[nFind]-dTempX)*(dis[nFind]-dTempX)*(dTempX-dis[nFind-1])/(H[nFind]*H[nFind])
-                     -COEX[i][nFind]*(dTempX-dis[nFind-1])*(dTempX-dis[nFind-1])*(dis[nFind]-dTempX)/(H[nFind]*H[nFind])
-                    +vY[nFind-1](i)*(dis[nFind]-dTempX)*(dis[nFind]-dTempX)*(2*(dTempX-dis[nFind-1])+H[nFind])/(H[nFind]*H[nFind]*H[nFind])
-                    +vY[nFind](i)*(dTempX-dis[nFind-1])*(dTempX-dis[nFind-1])*(2*(dis[nFind]-dTempX)+H[nFind])/(H[nFind]*H[nFind]*H[nFind]);
-    }
-
-    /// 释放内存
-    CMemPool::GetInstance()->Remove(dis);
-    CMemPool::GetInstance()->Remove(H);
-    CMemPool::GetInstance()->Remove(A);
-    CMemPool::GetInstance()->Remove(B);
-    CMemPool::GetInstance()->Remove(C);
-    CMemPool::GetInstance()->Remove(D);
-
-    for(i=0; i<nDim; ++i)
-    {
-        CMemPool::GetInstance()->Remove(COEX[i]);
-    }
-    CMemPool::GetInstance()->Remove(COEX);
-
-    CMemPool::GetInstance()->Remove(BTA);
-    CMemPool::GetInstance()->Remove(CTA);
-
-    return(tmp);
+    CVector result(dimensions);
+    if(!CubicSpline(int(vX.size()),vX.data(),dimensions,dX,
+        [&vY](int row, unsigned int axis) { return vY[row](axis); },
+        [&result](unsigned int axis, double value) { result(axis) = value; }))
+        return CVector();
+    return result;
 }

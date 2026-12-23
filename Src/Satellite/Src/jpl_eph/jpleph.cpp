@@ -58,32 +58,101 @@ details of the implementation encapsulated.
 #include <math.h>
 #include <string.h>
 #include <stdlib.h>
-
-#ifdef _MSC_VER
-typedef __int32 int32_t;
-typedef unsigned __int32 uint32_t;
-typedef __int64 int64_t;
-typedef unsigned __int64 uint64_t;
-#else
 #include <stdint.h>
-#endif
 
 /**** include variable and type definitions, specific for this C version */
 
-#include <jpl_eph/jpleph.h>
-#include <jpl_eph/jpl_int.h>
+#if !defined( __has_include)
+   #define __has_include(X) (1)
+#endif
+
+#if !(__has_include("get_bin.h"))
+   #error   \
+     'get_bin.h' not found.  This project depends on the 'lunar'\
+     library.  See www.github.com/Bill-Gray/lunar .\
+     Clone that repository,  'make'  and 'make install' it.
+        /* Just to make the error message cleaner,  we'll suppress */
+        /* some  warnings that cascade from lack of get_bin.h. */
+   #define get32bits(d)  0
+   #define get_double( iptr) 0.
+#endif
+
+#include "get_bin.h"
+#include "jpleph.h"
+#include "jpl_int.h"
 
 #define TRUE 1
 #define FALSE 0
 
 double DLL_FUNC jpl_get_double( const void *ephem, const int value)
 {
-   return( *(double *)( (char *)ephem + value));
+   const struct jpl_eph_data *tptr = (const struct jpl_eph_data *)ephem;
+   double rval;
+
+   switch( value)
+      {
+      case JPL_EPHEM_START_JD:
+         rval = tptr->ephem_start;
+         break;
+      case JPL_EPHEM_END_JD:
+         rval = tptr->ephem_end;
+         break;
+      case JPL_EPHEM_STEP:
+         rval = tptr->ephem_step;
+         break;
+      case JPL_EPHEM_AU_IN_KM:
+         rval = tptr->au;
+         break;
+      case JPL_EPHEM_EARTH_MOON_RATIO:
+         rval = tptr->emrat;
+         break;
+      default:
+         rval = -1;
+         break;
+      }
+   return( rval);
 }
 
 long DLL_FUNC jpl_get_long( const void *ephem, const int value)
 {
-   return( *(int32_t *)( (char *)ephem + value));
+   const struct jpl_eph_data *tptr = (const struct jpl_eph_data *)ephem;
+   long rval;
+
+   switch( value)
+      {
+      case JPL_EPHEM_N_CONSTANTS:
+         rval = tptr->ncon;
+         break;
+      case JPL_EPHEM_EPHEMERIS_VERSION:
+         rval = tptr->ephemeris_version;
+         break;
+      case JPL_EPHEM_KERNEL_SIZE:
+         rval = tptr->kernel_size;
+         break;
+      case JPL_EPHEM_KERNEL_RECORD_SIZE:
+         rval = tptr->recsize;
+         break;
+      case JPL_EPHEM_KERNEL_NCOEFF:
+         rval = tptr->ncoeff;
+         break;
+      case JPL_EPHEM_KERNEL_SWAP_BYTES:
+         rval = tptr->swap_bytes;
+         break;
+      default:
+         {
+         const int tval = value - JPL_EPHEM_IPT_ARRAY;
+
+         if( tval >= 0 && tval < 45)
+            rval = tptr->ipt[tval / 3][tval % 3];
+         else
+            {
+            rval = -1;
+            assert( rval);
+            }
+         }
+         break;
+      }
+   return( rval);
 }
 
 
@@ -114,11 +183,13 @@ long DLL_FUNC jpl_get_long( const void *ephem, const int value)
 **            6 = saturn           13 = earth-moon barycenter               **
 **            7 = uranus           14 = nutations (longitude and obliq)     **
 **                                 15 = librations, if on eph. file         **
+**                                 16 = lunar mantle omega_x,omega_y,omega_z**
+**                                 17 = TT-TDB, if on eph. file             **
 **                                                                          **
 **            (If nutations are wanted, set ntarg = 14.                     **
 **             For librations, set ntarg = 15. set ncent= 0.                **
-**             For TT-TDB,  set ntarg = 17.  It looks as if                 **
-**             ntarg = 16 has been skipped.)                                **
+**             For TT-TDB,  set ntarg = 17.  I've not actually              **
+**             seen an ntarg = 16 case yet.)                                **
 **                                                                          **
 **     rrd = output 6-element, double array of position and velocity        **
 **           of point 'ntarg' relative to 'ncent'. The units are au and     **
@@ -147,60 +218,41 @@ int DLL_FUNC jpl_pleph( void *ephem, const double et, const int ntarg,
 
   int rval = 0;
   const int list_val = (calc_velocity ? 2 : 1);
-  int i, k, list[13];    /* list is a vector denoting, for which "body"
+  unsigned i;
+  int list[14];    /* list is a vector denoting, for which "body"
                             ephemeris values should be calculated by
                             jpl_state():  0=Mercury,1=Venus,2=EMBary,...,
                             8=Pluto,  9=geocentric Moon, 10=nutations in
                             long. & obliq.  11= lunar librations;
-                            12 = TT-TDB */
+                            12 = TT-TDB, 13=lunar mantle omegas */
 
    for( i = 0; i < 6; ++i) rrd[i] = 0.0;
 
    if( ntarg == ncent) return( 0);
 
-   for( i = 0; i < 13; ++i) list[i] = 0;
+   for( i = 0; i < sizeof( list) / sizeof( list[0]); i++)
+      list[i] = 0;
 
-/*   check for nutation call    */
+         /* Because of the whacko indexing in JPL ephemerides,  we need */
+         /* to work out way through the following indexing schemes :   */
+         /* ntarg       ipt         list     */
+         /*  14          11          10      Nutations */
+         /*  15          12          11      Librations */
+         /*  16          13          12      Lunar mantle angular vel */
+         /*  17          14          13      TT - TDB */
 
-   if( ntarg == 14)
-      {
-      if( eph->ipt[11][1] > 0) /* there is nutation on ephemeris */
+   for( i = 0; i < 4; i++)
+      if( ntarg == (int)i + 14)
          {
-         list[10] = list_val;
-         rval = jpl_state( ephem, et, list, pv, rrd, 0);
+         if( eph->ipt[i + 11][1] > 0) /* quantity is in ephemeris */
+            {
+            list[i + 10] = list_val;
+            rval = jpl_state( ephem, et, list, pv, rrd, 0);
+            }
+         else          /*  quantity doesn't exist in the ephemeris file  */
+            rval = JPL_EPH_QUANTITY_NOT_IN_EPHEMERIS;
+         return( rval);
          }
-      else          /*  no nutations on the ephemeris file  */
-         rval = JPL_EPH_NO_NUTATIONS_IN_EPHEMERIS;
-      return( rval);
-      }
-
-/*  check for librations */
-
-   if( ntarg == 15)
-      {
-      if( eph->ipt[12][1] > 0) /* there are librations on ephemeris file */
-         {
-         list[11] = list_val;
-         rval = jpl_state( eph, et, list, pv, rrd, 0);
-         for( i = 0; i < 6; ++i)
-            rrd[i] = pv[10][i]; /* librations */
-         }
-      else          /*  no librations on the ephemeris file  */
-         rval = JPL_EPH_NO_LIBRATIONS_IN_EPHEMERIS;
-      return( rval);
-      }
-
-   if( ntarg == 17)        /* check for TT-TDB */
-      {
-      if( eph->ipt[14][1] > 0) /* there is TT-TDB data in ephemeris file */
-         {
-         list[12] = list_val;
-         rval = jpl_state( eph, et, list, pv, rrd, 0);
-         }
-      else          /*  no TT-TDB data in the ephemeris file  */
-         rval = JPL_EPH_NO_TT_MINUS_TDB_DATA;
-      return( rval);
-      }
 
    if( ntarg > 13 || ncent > 13 || ntarg < 1 || ncent < 1)
       return( JPL_EPH_INVALID_INDEX);
@@ -209,10 +261,10 @@ int DLL_FUNC jpl_pleph( void *ephem, const double et, const int ntarg,
 
 /*  set up proper entries in 'list' array for state call     */
 
-   for( i = 0; i < 2; ++i) /* list[] IS NUMBERED FROM ZERO ! */
+   for( i = 0; i < 2; i++) /* list[] IS NUMBERED FROM ZERO ! */
       {
-      k = ntarg-1;
-      if( i == 1) k=ncent-1;            /* same for ntarg & ncent */
+      const unsigned k = (i ? ncent : ntarg) - 1;
+
       if( k <= 9) list[k] = list_val;   /* Major planets */
       if( k == 9) list[2] = list_val;   /* for moon,  earth state is needed */
       if( k == 2) list[9] = list_val;   /* for earth,  moon state is needed */
@@ -224,17 +276,17 @@ int DLL_FUNC jpl_pleph( void *ephem, const double et, const int ntarg,
    rval = jpl_state( eph, et, list, pv, rrd, 1);
    /* Solar System barycentric Sun state goes to pv[10][] */
    if( ntarg == 11 || ncent == 11)
-      for( i = 0; i < 6; ++i)
+      for( i = 0; i < 6; i++)
          pv[10][i] = eph->pvsun[i];
 
    /* Solar System Barycenter coordinates & velocities equal to zero */
    if( ntarg == 12 || ncent == 12)
-      for( i = 0; i < 6; ++i)
+      for( i = 0; i < 6; i++)
          pv[11][i] = 0.0;
 
    /* Solar System barycentric EMBary state:  */
    if( ntarg == 13 || ncent == 13)
-      for( i = 0; i < 6; ++i)
+      for( i = 0; i < 6; i++)
          pv[12][i] = pv[2][i];
 
    /* if moon from earth or earth from moon ..... */
@@ -243,15 +295,15 @@ int DLL_FUNC jpl_pleph( void *ephem, const double et, const int ntarg,
    else
       {
       if( list[2])           /* calculate earth state from EMBary */
-         for( i = 0; i < list[2] * 3; ++i)
+         for( i = 0; i < list[2] * 3u; ++i)
             pv[2][i] -= pv[9][i]/(1.0+eph->emrat);
 
       if(list[9]) /* calculate Solar System barycentric moon state */
-         for( i = 0; i < list[9] * 3; ++i)
+         for( i = 0; i < list[9] * 3u; ++i)
             pv[9][i] += pv[2][i];
       }
 
-   for( i = 0; i < list_val * 3; ++i)
+   for( i = 0; i < list_val * 3u; ++i)
       rrd[i] = pv[ntarg-1][i] - pv[ncent-1][i];
 
    return( rval);
@@ -352,27 +404,32 @@ static void interp( struct interpolation_info *iinfo,
       }
    assert( tc >= -1.);
    assert( tc <=  1.);
-/*  check to see whether chebyshev time has changed,
-    and compute new polynomial values if it has.
+
+/*  check to see whether chebyshev time has changed,  and compute new
+    polynomial values if it has.
     (the element iinfo->posn_coeff[1] is the value of t1[tc] and hence
     contains the value of tc on the previous call.)     */
 
    if( tc != iinfo->posn_coeff[1])
       {
       iinfo->n_posn_avail = 2;
-      iinfo->n_vel_avail = 3;
+      iinfo->n_vel_avail = 2;
       iinfo->posn_coeff[1] = tc;
       iinfo->twot = tc+tc;
       }
 
-/*  be sure that at least 'ncf' polynomials have been evaluated
-    and are stored in the array 'iinfo->posn_coeff'.    */
+/*  be sure that at least 'ncf' polynomials have been evaluated and are
+    stored in the array 'iinfo->posn_coeff'.  Note that we start out with
+    posn_coeff[0] = 1. and posn_coeff[1] = tc (see 'jpl_init_ephemeris'
+    below),  and vel_coeff[0] and [1] are similarly preset.  We do that
+    because you need the first two coeffs of those series to start the
+    Chebyshev recurrence;  see the comments above this function.   */
 
    if( iinfo->n_posn_avail < ncf)
       {
       double *pc_ptr = iinfo->posn_coeff + iinfo->n_posn_avail;
 
-      for( i=ncf - iinfo->n_posn_avail; i; --i, ++pc_ptr)
+      for( i=ncf - iinfo->n_posn_avail; i; i--, pc_ptr++)
          *pc_ptr = iinfo->twot * pc_ptr[-1] - pc_ptr[-2];
       iinfo->n_posn_avail=ncf;
       }
@@ -387,7 +444,7 @@ static void interp( struct interpolation_info *iinfo,
       *posvel = 0.0;
       for( j = ncf; j; j--)
          *posvel += (*--pc_ptr) * (*--coeff_ptr);
-      ++posvel;
+      posvel++;
       }
 
    if( velocity_flag <= 1) return;
@@ -395,13 +452,12 @@ static void interp( struct interpolation_info *iinfo,
 /*  if velocity interpolation is wanted, be sure enough
     derivative polynomials have been generated and stored.    */
 
-   iinfo->vel_coeff[2] = iinfo->twot + iinfo->twot;
    if( iinfo->n_vel_avail < ncf)
       {
       double *vc_ptr = iinfo->vel_coeff + iinfo->n_vel_avail;
       const double *pc_ptr = iinfo->posn_coeff + iinfo->n_vel_avail - 1;
 
-      for( i = ncf - iinfo->n_vel_avail; i; --i, ++vc_ptr, ++pc_ptr)
+      for( i = ncf - iinfo->n_vel_avail; i; i--, vc_ptr++, pc_ptr++)
          *vc_ptr = iinfo->twot * vc_ptr[-1] + *pc_ptr + *pc_ptr - vc_ptr[-2];
       iinfo->n_vel_avail = ncf;
       }
@@ -415,7 +471,7 @@ static void interp( struct interpolation_info *iinfo,
       const double *coeff_ptr = coef + ncf * (i + l * ncm + 1);
       const double *vc_ptr = iinfo->vel_coeff + ncf;
 
-      for( j = ncf; j; j--)
+      for( j = ncf - 1; j; j--)
          tval += (*--vc_ptr) * (*--coeff_ptr);
       *posvel++ = tval * vfac;
       }
@@ -429,7 +485,7 @@ static void interp( struct interpolation_info *iinfo,
       double accel_coeffs[MAX_CHEBY];
 
       accel_coeffs[0] = accel_coeffs[1] = 0.;
-      for( i = 2; i < ncf; ++i)              /* recurrence for T"(x) */
+      for( i = 2; i < ncf; i++)              /* recurrence for T"(x) */
          accel_coeffs[i] = 4. * iinfo->vel_coeff[i - 1]
                         + iinfo->twot * accel_coeffs[i - 1]
                         - accel_coeffs[i - 2];
@@ -479,6 +535,24 @@ static void swap_64_bit_val( void *ptr, long count)
       }
 }
 
+/* Most ephemeris quantities have a dimension of three.  Planet positions
+have an x, y, and z;  librations and lunar mantle angles have three Euler
+angles.  But TDT-TT is a single quantity,  and nutation is expressed as
+two angles.   */
+
+static int dimension( const int idx)
+{
+   int rval;
+
+   if( idx == 11)             /* Nutations */
+      rval = 2;
+   else if( idx == 14)        /* TDT - TT */
+      rval = 1;
+   else                       /* planets, lunar mantle angles, librations */
+      rval = 3;
+   return( rval);
+}
+
 /*****************************************************************************
 **                        jpl_state(ephem,et2,list,pv,nut,bary)             **
 ******************************************************************************
@@ -504,7 +578,7 @@ static void swap_64_bit_val( void *ptr, long count)
 **                  et2[0] = some fixed epoch, such as start of integration,**
 **                  and et2[1] = elapsed interval between then and epoch.   **
 **                                                                          **
-**       list   12-element integer array specifying what interpolation      **
+**       list   13-element integer array specifying what interpolation      **
 **              is wanted for each of the "bodies" on the file.             **
 **                                                                          **
 **                        list[i]=0, no interpolation for body i            **
@@ -523,8 +597,12 @@ static void swap_64_bit_val( void *ptr, long count)
 **                          = 7: neptune                                    **
 **                          = 8: pluto                                      **
 **                          = 9: geocentric moon                            **
-**                          =10: nutations in longitude and obliquity       **
+**                          =10: nutations in lon & obliq (if on file)      **
 **                          =11: lunar librations (if on file)              **
+**                          =12: lunar mantle omegas                        **
+**                          =13: TT-TDB (if on file)                        **
+**                                                                          **
+** Note that I've not actually seen case 12 yet.  It probably doesn't work. **
 **                                                                          **
 **    output:                                                               **
 **                                                                          **
@@ -556,7 +634,7 @@ static void swap_64_bit_val( void *ptr, long count)
 **                       d epsilon dot                                      **
 **                                                                          **
 *****************************************************************************/
-int DLL_FUNC jpl_state( void *ephem, const double et, const int list[13],
+int DLL_FUNC jpl_state( void *ephem, const double et, const int list[14],
                           double pv[][6], double nut[4], const int bary)
 {
    struct jpl_eph_data *eph = (struct jpl_eph_data *)ephem;
@@ -565,8 +643,8 @@ int DLL_FUNC jpl_state( void *ephem, const double et, const int list[13],
    double *buf = eph->cache;
    double t[2];
    const double block_loc = (et - eph->ephem_start) / eph->ephem_step;
-   const double aufac = 1.0 / eph->au;
    bool recompute_pvsun;
+   const double aufac = 1.0 / eph->au;
 
 /*   error return for epoch out of range  */
    if( et < eph->ephem_start || et > eph->ephem_end)
@@ -606,47 +684,52 @@ int DLL_FUNC jpl_state( void *ephem, const double et, const int list[13],
    else
       recompute_pvsun = false;
 
+          /* Here, i loops through the "traditional" 14 listed items -- 10
+          solar system objects,  nutations,  librations,  lunar mantle angles,
+          and TT-TDT -- plus a fifteenth:  the solar system barycenter.  That
+          last is quite different:  it's computed 'as needed',  rather than
+          from list[];  the output goes to pvsun rather than the pv array;
+          and three quantities (position,  velocity,  acceleration) are
+          computed (nobody else gets accelerations at present.)  */
    for( n_intervals = 1; n_intervals <= 8; n_intervals *= 2)
-      for( i = 0; i < 11; ++i)
-         if( n_intervals == eph->ipt[i][2] && (list[i] || (i == 10 && recompute_pvsun)))
+      for( i = 0; i < 15; i++)
+         {
+         unsigned quantities;
+         uint32_t *iptr;
+
+         if( i == 14)
             {
-            const unsigned flag = ((i == 10) ? 3 : list[i]);
-            double *dest = ((i == 10) ? eph->pvsun : pv[i]);
-
-            interp( &eph->iinfo, &buf[eph->ipt[i][0]-1], t, (int)eph->ipt[i][1], 3,
-                                    n_intervals, flag, dest);
-                               /* gotta convert units */
-            for( j = 0; j < flag * 3; ++j)
-               dest[j] *= aufac;
+            quantities = (recompute_pvsun ? 3 : 0);
+            iptr = &eph->ipt[10][0];
             }
+         else
+            {
+            quantities = list[i];
+            iptr = &eph->ipt[i < 10 ? i : i + 1][0];
+            }
+         if( n_intervals == iptr[2] && quantities)
+            {
+            double *dest;
 
+            if( i < 10)
+               dest = pv[i];
+            else if( i == 14)
+               dest = eph->pvsun;
+            else
+               dest = nut;
+            interp( &eph->iinfo, &buf[iptr[0]-1], t, (int)iptr[1],
+                                    dimension( i + 1),
+                                    n_intervals, quantities, dest);
+
+            if( i < 10 || i == 14)        /*  convert km to AU */
+               for( j = 0; j < quantities * 3; j++)
+                  dest[j] *= aufac;
+            }
+         }
    if( !bary)                             /* gotta correct everybody for */
-      for( i = 0; i < 9; ++i)            /* the solar system barycenter */
-         for( j = 0; j < (unsigned)list[i] * 3; ++j)
+      for( i = 0; i < 9; i++)            /* the solar system barycenter */
+         for( j = 0; j < (unsigned)list[i] * 3; j++)
             pv[i][j] -= eph->pvsun[j];
-
-/*  do nutations if requested (and if on file)    */
-
-   if( list[10] > 0 && eph->ipt[11][1] > 0)
-      interp( &eph->iinfo, &buf[eph->ipt[11][0]-1], t, (int)eph->ipt[11][1], 2,
-                              (int)eph->ipt[11][2], list[10], nut);
-
-/*  get librations if requested (and if on file)    */
-
-   if( list[11] > 0 && eph->ipt[12][1] > 0)
-      {
-      double pefau[6];
-
-      interp( &eph->iinfo, &buf[eph->ipt[12][0]-1], t, (int)eph->ipt[12][1], 3,
-                           (int)eph->ipt[12][2], list[11], pefau);
-      for( j = 0; j < 6; ++j)
-         pv[10][j] = pefau[j];
-      }
-
-/* get TT-TDB data if requested (and if on file) */
-   if( list[12] > 0 && eph->ipt[14][1] > 0)
-      interp( &eph->iinfo, &buf[eph->ipt[14][0]-1], t, (int)eph->ipt[14][1], 1,
-                              (int)eph->ipt[14][2], list[12], nut);
 
    return( 0);
 }
@@ -667,6 +750,11 @@ int DLL_FUNC jpl_init_error_code( void)
 
    /* ...which comes out to 2856.  See comments in 'jpl_int.h'.   */
 
+            /* A JPL binary ephemeris header contains five doubles and */
+            /* (up to) 41 int32_t integers,  so:                          */
+#define JPL_HEADER_SIZE (5 * sizeof( double) + 41 * sizeof( int32_t))
+
+            /* ...also known as 5 * 8 + 41 * 4 = 204 bytes.   */
 /****************************************************************************
 **    jpl_init_ephemeris( ephemeris_filename, nam, val, n_constants)       **
 *****************************************************************************
@@ -694,6 +782,7 @@ void * DLL_FUNC jpl_init_ephemeris( const char *ephemeris_filename,
    FILE *ifile = fopen( ephemeris_filename, "rb");
    struct jpl_eph_data *rval;
    struct jpl_eph_data temp_data;
+   char header[JPL_HEADER_SIZE];
 
    init_err_code = 0;
    temp_data.ifile = ifile;
@@ -703,8 +792,18 @@ void * DLL_FUNC jpl_init_ephemeris( const char *ephemeris_filename,
       init_err_code = JPL_INIT_FREAD_FAILED;
    else if( fseek( ifile, 2652L, SEEK_SET))
       init_err_code = JPL_INIT_FSEEK_FAILED;
-   else if( fread( &temp_data, JPL_HEADER_SIZE, 1, ifile) != 1)
+   else if( fread( header, JPL_HEADER_SIZE, 1, ifile) != 1)
       init_err_code = JPL_INIT_FREAD2_FAILED;
+
+   temp_data.ephem_start = get_double( header);
+   temp_data.ephem_end   = get_double( header + 8);
+   temp_data.ephem_step  = get_double( header + 16);
+   temp_data.ncon        = get32bits( header + 24);
+   temp_data.au          = get_double( header + 28);
+   temp_data.emrat       = get_double( header + 36);
+   temp_data.pvsun_t = -1e+80;   /* a time we can't use anyway */
+   for( i = 0; i < 40; i++)
+      temp_data.ipt[i / 3][i % 3] = get32bits( header + 44 + i * 4);
 
    if( init_err_code)
       {
@@ -713,7 +812,18 @@ void * DLL_FUNC jpl_init_ephemeris( const char *ephemeris_filename,
       return( NULL);
       }
 
-   de_version = atoi( title + 26);
+   if( !memcmp( title, "INPOP", 5))
+      {
+      de_version = atoi( title + 5);
+      title[30] = '\0';
+      sscanf( title, "%s", temp_data.name);
+      }
+   else
+      {
+      de_version = atoi( title + 26);
+      title[54] = '\0';
+      sscanf( title + 24, "%s", temp_data.name);
+      }
 
           /* A small piece of trickery:  in the binary file,  data is stored */
           /* for ipt[0...11],  then the ephemeris version,  then the         */
@@ -756,18 +866,21 @@ void * DLL_FUNC jpl_init_ephemeris( const char *ephemeris_filename,
       }
    else                 /* mark header data as invalid */
       temp_data.ipt[13][0] = (uint32_t)-1;
-   if( temp_data.ipt[13][0] !=
-          temp_data.ipt[12][0] + temp_data.ipt[12][1] * temp_data.ipt[12][2] * 3
-    || temp_data.ipt[14][0] !=
-          temp_data.ipt[13][0] + temp_data.ipt[13][1] * temp_data.ipt[13][2] * 3)
-      {     /* not valid pointers to TT-TDB data */
-      memset( &temp_data.ipt[13][0], 0, 6 * sizeof( int32_t));
-      }
 
    if( temp_data.swap_bytes)     /* byte order is wrong for current platform */
-      for( j = 0; j < 3; ++j)
-         for( i = 0; i < 15; ++i)
+      for( j = 0; j < 3; j++)
+         for( i = 0; i < 15; i++)
             swap_32_bit_val( &temp_data.ipt[i][j]);
+
+   if( temp_data.ipt[13][0] !=       /* if these don't add up correctly, */
+          temp_data.ipt[12][0] + temp_data.ipt[12][1] * temp_data.ipt[12][2] * 3
+    || temp_data.ipt[14][0] !=       /* zero them out (they've garbage data) */
+          temp_data.ipt[13][0] + temp_data.ipt[13][1] * temp_data.ipt[13][2] * 3)
+      {     /* not valid pointers to TT-TDB data */
+      for( i = 13; i < 15; i++)
+         for( j = 0; j < 3; j++)
+            temp_data.ipt[i][j] = 0;
+      }
 
          /* A sanity check:  if the earth-moon ratio is outside reasonable */
          /* bounds,  we must be looking at a wrong or corrupted file.      */
@@ -788,11 +901,14 @@ void * DLL_FUNC jpl_init_ephemeris( const char *ephemeris_filename,
          /* meant that when the code faced a new version,  it broke.   */
          /* Now we use some logic to compute the kernel size.          */
    temp_data.kernel_size = 4;
-   for( i = 0; i < 13; ++i)
+   for( i = 0; i < 15; i++)
       temp_data.kernel_size +=
-                       temp_data.ipt[i][1] * temp_data.ipt[i][2] * ((i == 11) ? 4 : 6);
-         /* ...and then add in space required for the TT-TDB data : */
-   temp_data.kernel_size += temp_data.ipt[14][1] * temp_data.ipt[14][2] * 2;
+             2 * temp_data.ipt[i][1] * temp_data.ipt[i][2] * dimension( i);
+// for( i = 0; i < 13; i++)
+//    temp_data.kernel_size +=
+//                     temp_data.ipt[i][1] * temp_data.ipt[i][2] * ((i == 11) ? 4 : 6);
+//       /* ...and then add in space required for the TT-TDB data : */
+// temp_data.kernel_size += temp_data.ipt[14][1] * temp_data.ipt[14][2] * 2;
    temp_data.recsize = temp_data.kernel_size * 4L;
    temp_data.ncoeff = temp_data.kernel_size / 2L;
 
@@ -809,10 +925,11 @@ void * DLL_FUNC jpl_init_ephemeris( const char *ephemeris_filename,
       return( NULL);
       }
    memcpy( rval, &temp_data, sizeof( struct jpl_eph_data));
-   rval->iinfo.n_posn_avail = 2;
-   rval->iinfo.n_vel_avail = 3;
    rval->iinfo.posn_coeff[0] = 1.0;
-   rval->iinfo.posn_coeff[1] = 0.0;
+            /* Seed a bogus value here.  The first and subsequent calls to */
+            /* 'interp' will correct it to a value between -1 and +1.      */
+   rval->iinfo.posn_coeff[1] = -2.0;
+   rval->iinfo.vel_coeff[0] = 0.0;
    rval->iinfo.vel_coeff[1] = 1.0;
    rval->curr_cache_loc = (uint32_t)-1;
           /* The 'cache' data is right after the 'jpl_eph_data' struct: */
@@ -832,7 +949,7 @@ void * DLL_FUNC jpl_init_ephemeris( const char *ephemeris_filename,
       buff[6] = '\0';
       fseek( ifile, START_400TH_CONSTANT_NAME, SEEK_SET);
       while( fread( buff, 6, 1, ifile) && strlen( buff) == 6)
-         ++(rval->ncon);
+         rval->ncon++;
       }
 
    if( val)
@@ -848,7 +965,7 @@ void * DLL_FUNC jpl_init_ephemeris( const char *ephemeris_filename,
    if( !init_err_code && nam)
       {
       fseek( ifile, 84L * 3L, SEEK_SET);   /* just after the 3 'title' lines */
-      for( i = 0; i < rval->ncon && !init_err_code; ++i)
+      for( i = 0; i < rval->ncon && !init_err_code; i++)
          {
          if( i == 400)
             fseek( ifile, START_400TH_CONSTANT_NAME, SEEK_SET);
@@ -899,5 +1016,13 @@ double DLL_FUNC jpl_get_constant( const int idx, void *ephem, char *constant_nam
          }
       }
    return( rval);
+}
+
+
+const char * DLL_FUNC jpl_get_ephem_name( const void *ephem)
+{
+   struct jpl_eph_data *eph = (struct jpl_eph_data *)ephem;
+
+   return( eph->name);
 }
 /*************************** THE END ***************************************/

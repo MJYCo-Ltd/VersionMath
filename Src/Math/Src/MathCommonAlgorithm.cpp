@@ -5,6 +5,7 @@ using namespace std;
 #include <VersionMathCommon.h>
 #include <Math/VecMat.h>
 #include <Math/MathCommonAlgorithm.h>
+#include <sofa.h>
 
 using namespace Math;
 
@@ -267,12 +268,7 @@ bool Math::LU_Decomp ( CMatrix& A, CVector& Indx )
 /// 将值转换到 [0~2pi]
 double Math::zero_to_two_pi( double angle_in_radians)
 {
-    angle_in_radians = fmod( angle_in_radians, D2PI);
-    if( angle_in_radians < 0.)
-    {
-        angle_in_radians += D2PI;
-    }
-    return( angle_in_radians);
+    return iauAnp(angle_in_radians);
 }
 
 /// 归一化勒让德多项式

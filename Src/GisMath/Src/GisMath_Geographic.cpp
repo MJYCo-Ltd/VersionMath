@@ -6,8 +6,9 @@
 bool GisMath::LBH2XYZ(double dL, double dB, double dH, double &dX, double &dY, double &dZ)
 {
     double dTemp[3];
+    CheckInit();
 
-    if(0 == iauGd2gc(EM_TYPE,dL,dB,dH,dTemp))
+    if(0 == iauGd2gce(PJ_GEOD.a,PJ_GEOD.f,dL,dB,dH,dTemp))
     {
         dX = dTemp[0];
         dY = dTemp[1];
@@ -24,11 +25,12 @@ bool GisMath::LBH2XYZ(double dL, double dB, double dH, double &dX, double &dY, d
 bool GisMath::XYZ2LBH(double dX, double dY, double dZ, double &dL, double &dB, double &dH)
 {
     double dTemp[3];
+    CheckInit();
     dTemp[0] = dX;
     dTemp[1] = dY;
     dTemp[2] = dZ;
 
-    return(0 == iauGc2gd(EM_TYPE,dTemp,&dL,&dB,&dH));
+    return(0 == iauGc2gde(PJ_GEOD.a,PJ_GEOD.f,dTemp,&dL,&dB,&dH));
 }
 
 /// 经纬度和xyz的转换

@@ -2,6 +2,7 @@
 #include <iostream>
 #include <fstream>
 #include <iomanip>
+#include <string>
 
 #include <VersionMathCommon.h>
 #include <Math/Vector.h>
@@ -18,8 +19,16 @@
 #include <Satellite/J2.h>
 
 using namespace std;
-int main()
+int RunRegressionTests(const std::string& dataRoot);
+
+int main(int argc, char *argv[])
 {
+    if(argc >= 2 && string(argv[1]) == "--regression")
+    {
+        const string dataRoot = argc >= 3 ? argv[2] : string();
+        return RunRegressionTests(dataRoot);
+    }
+
     string sErrInfo;
 
     /// 初始化运算库

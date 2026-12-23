@@ -6,11 +6,12 @@
 #include <Math/MathCommonAlgorithm.h>
 #include <GisMath/GisMath.h>
 #include <Satellite/CoorSys.h>
+#include <Satellite/IRESInfo.h>
 
 #include "CommonAlgorithm.h"
 using namespace std;
 #include "sofa.h"
-#include "sofam.h"
+#include <VersionMathCommon.h>
 
 using namespace Math;
 using namespace Aerospace;
@@ -22,53 +23,19 @@ static const double eps_mach(numeric_limits<double>::epsilon());
 #define AE 1.0
 #define J1900 (2451545.5 - 36525. - 1.)
 
-/// 岁差矩阵
-void PrecMatrix(double Mjd_2, double dTemp[3][3])
-{
-    double zeta, z, theta;
-    iauPrec76(DJ00, 0.0, DJM0, Mjd_2,&zeta,&z,&theta);
-
-    iauRz(-zeta,dTemp);
-    iauRy(theta,dTemp);
-    iauRz(-z,dTemp);
-
-}
-
-/// 章动矩阵
-void NutMatrix (double Mjd_TT,double & dpsi, double& eps, double& deps, double& dom,double dTemp[3][3])
-{
-    // Mean obliquity of the ecliptic
-
-    eps = iauObl80(DJM0,Mjd_TT);
-
-    // Nutation in longitude and obliquity
-
-    iauNut80(DJM0,Mjd_TT,&dpsi,&deps,&dom);
-
-    // Transformation from mean to true equator and equinox
-
-    iauRx(eps,dTemp);
-    iauRz(-dpsi,dTemp);
-    iauRx(-eps-deps,dTemp);
-}
-
-/// 格林尼治真恒星时
-double GAST (double Mjd_UT1, double dpsi, double deps, double eps, double om)
-{
-    return(iauAnp((iauGmst82(DJM0,Mjd_UT1) + EquationOfEquinoxes(dpsi,deps,eps,om))));
-}
-
-/// 地球旋转矩阵
-void GHAMatrix(double Mjd_UT1, double dpsi, double deps, double eps, double om, double dTemp[3][3])
-{
-    iauRz(GAST(Mjd_UT1,dpsi,deps,eps,om),dTemp);
-}
-
 /// 极移矩阵
 void PoleMatrix (const double& dX, const double& dY, double dTemp[3][3])
 {
     iauRy(-dX,dTemp);
     iauRx(-dY,dTemp);
+}
+
+EarthOrientation GetEarthOrientation(double mjdUTC)
+{
+    BulletinB bulletin;
+    CIRESInfo::GetInstance()->GetBulletinB(mjdUTC,bulletin);
+    return {mjdUTC + bulletin.dUT1_UTC/DAYSEC,
+            bulletin.dPX*DAS2R, bulletin.dPY*DAS2R};
 }
 
 /// 计算时间
@@ -79,6 +46,19 @@ double CalP(double dT)
             +0.0000138*sin((71998.7*dT+355)*DD2R)
             +0.0000048*sin((3034.9*dT+25)*DD2R)
             +0.0000047*sin((34777.3*dT+230)*DD2R));
+}
+
+void EllipticPlaneState(double a, double e, double factor, double sqrtGM_A,
+                       double eccentricAnomaly, CVector& state)
+{
+    const double cosE = cos(eccentricAnomaly);
+    const double sinE = sin(eccentricAnomaly);
+    const double velocity = sqrtGM_A / (a*(1.0-e*cosE));
+    state(0) = a*(cosE-e);
+    state(1) = a*factor*sinE;
+    state(2) = state(5) = 0.;
+    state(3) = -velocity*sinE;
+    state(4) = velocity*factor*cosE;
 }
 
 /// 解开普勒方程
@@ -113,7 +93,7 @@ void Short2(const CVector & MElem,double ZS[6],double & AS2)
     //double M_omiga = MElem.o;
     double M_ksi = MElem(1)*cos(MElem(4));
     double M_eta = MElem(1)*sin(MElem(4));
-    double M_lamda = fmod(MElem(4) + MElem(5) + (double)D2PI,(double)D2PI);
+    double M_lamda = iauAnp(MElem(4) + MElem(5));
 
     double E2 = M_ksi*M_ksi + M_eta*M_eta;  // e^2
     double WE2 = 1.0 - E2;                  // 1 - e^2
@@ -350,62 +330,6 @@ double remaining_terms( const double ival)
         i += 2;
     } while( fabs( z) > tolerance);
     return( rval);
-}
-
-/// 计算岁差的几个角度值
-void compute_ecliptic_precession_angles( const double epoch_from,
-                                         const double epoch_to, double *eta, double *pi, double *p)
-{
-    const double big_t = (epoch_from - 2000.) / 100.;
-    const double big_t2 = big_t * big_t;
-    const double t = (epoch_to - epoch_from) / 100.;
-    const double t2 = t * t, t3 = t2 * t;
-
-    /* See Meeus,  _Astro Algorithms_, p 128: */
-    *eta = (47.0029 - .06603 * big_t + .000598 * big_t2) * t
-            + (-.03302 + .000598 * big_t) * t2
-            + .000060 * t3;
-    *pi =  (174.876384 * 3600.) + 3289.4789 * big_t + .60622 * big_t2
-            - (869.8089 + .50491 * big_t) * t + .03536 * t2;
-    *p = (5029.0966 + 2.22226 * big_t - .000042 * big_t2) * t
-            + (1.11113 - .000042 * big_t) * t2
-            - .000006 * t3;
-    /* cvt arcseconds to radians: */
-    *eta *= DAS2R;
-    *pi *= DAS2R;
-    *p *= DAS2R;
-}
-
-/// 转换轨道根数
-void convert_elements( const double epoch_from, const double epoch_to,
-                       double *incl, double *asc_node, double *arg_per)
-{
-    double pi, eta, p, phi, x, y, z;
-    const double sin_incl = sin( *incl), cos_incl = cos( *incl);
-    double sin_asc_node_minus_pi, cos_asc_node_minus_pi;
-
-    compute_ecliptic_precession_angles( epoch_from, epoch_to, &eta, &pi, &p);
-    /* See Meeus,  _Astro Algorithms_, p 147: */
-    phi = pi + p;
-    cos_asc_node_minus_pi = cos( *asc_node - pi);
-    sin_asc_node_minus_pi = sin( *asc_node - pi);
-    z = cos_incl * cos( eta) + sin_incl * sin( eta) *  cos_asc_node_minus_pi;
-    y = sin_incl * sin_asc_node_minus_pi;
-    x = -sin( eta) * cos_incl + cos( eta) * sin_incl * cos_asc_node_minus_pi;
-    *asc_node = phi + atan2( y, x);
-    /* avoid ill-conditioned cases: */
-    if( z > .5 || z < -.5)
-        *incl = acos( z);
-    else
-    {
-        *incl = asine( sqrt( x * x + y * y));
-        if( z < 0.)                   /* added 11 Sep 2006 to fix some */
-            *incl = DPI - *incl;        /* retrograde orbit errors       */
-    }
-
-    y = -sin( eta) * sin_asc_node_minus_pi;
-    x = sin_incl * cos( eta) - cos_incl * sin( eta) * cos_asc_node_minus_pi;
-    *arg_per += atan2( y, x);
 }
 
 /// 添加校验码
@@ -746,9 +670,4 @@ double SA76(double dH)
         dsr=feoc[n][1]+feoc[n][2]*dif+feoc[n][3]*diff+feoc[n][4]*difff;
         return (exp(log(10.)*dsr));
     }
-}
-
-double EquationOfEquinoxes(double dpsi, double deps, double eps, double om)
-{
-    return(dpsi*cos(eps+deps) + DAS2R*(0.00264*sin(om) - 0.000009*sin(om+om)));
 }

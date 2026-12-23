@@ -1,7 +1,8 @@
 ﻿#include <VersionMathCommon.h>
 #include <Satellite/J2.h>
 #include <Satellite/Kepler.h>
-#include "Sofa/sofa.h"
+#include <sofa.h>
+#include "CommonAlgorithm.h"
 
 using namespace Satellite;
 
@@ -38,20 +39,7 @@ const Math::CVector &CJ2::CalPV(double dT)
     /// 计算偏近点角
     dE  = CKepler::EccAnom(dM,m_dE);
 
-    double dCosE = cos(dE);
-    double dSinE = sin(dE);
-
-
-    double dR = m_dA*(1.0-m_dE*dCosE);  /// 距离
-    double dV = m_dV/dR;    /// 速度
-
-
-    m_vPV(0) = m_dA*(dCosE-m_dE);
-    m_vPV(1) = m_dA*m_dFac*dSinE;
-    m_vPV(2) = m_vPV(5) = 0.;
-
-    m_vPV(3) = -dV*dSinE;
-    m_vPV(4) = dV*m_dFac*dCosE;
+    EllipticPlaneState(m_dA,m_dE,m_dFac,m_dV,dE,m_vPV);
 
     double omega = m_dAP + m_dW*dT;
     double Omega = m_dRAAN + m_dOmega * dT;

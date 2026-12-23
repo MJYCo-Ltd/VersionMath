@@ -1,4 +1,5 @@
 #include <cmath>
+#include <algorithm>
 #include <VersionMathCommon.h>
 #include <Math/VecMat.h>
 #include <Math/YPRAngle.h>
@@ -10,6 +11,7 @@
 #include <SatelliteToolKit/SatelliteToolKit.h>
 
 #include "../Inc/SatelliteToolKitCommon.h"
+#include "../Inc/OrbitSampling.h"
 
 using namespace Aerospace;
 using namespace Math;
@@ -18,15 +20,10 @@ using namespace Math;
 bool JudgeTimeValid(const BJTime &stStartTime, const BJTime &stEndTime,
                     double& dMJDStart, double& dMJDEnd)
 {
-    CDate dateStart(stStartTime.nYear,stStartTime.uMonth,stStartTime.uDay,
-               stStartTime.uHour,stStartTime.uMinute,
-               static_cast<double>(stStartTime.uSecond)
-               +static_cast<double>(stStartTime.uMSecond)*0.001);
-
-    CDate dateEnd(stEndTime.nYear,stEndTime.uMonth,stEndTime.uDay,
-               stEndTime.uHour,stEndTime.uMinute,
-               static_cast<double>(stEndTime.uSecond)
-               +static_cast<double>(stEndTime.uMSecond)*0.001);
+    CDate dateStart = SatelliteToolKitDetail::ToDate(stStartTime);
+    CDate dateEnd = SatelliteToolKitDetail::ToDate(stEndTime);
+    if (!dateStart || !dateEnd)
+        return false;
 
     dMJDStart = dateStart.GetMJD();
     dMJDEnd = dateEnd.GetMJD();
@@ -75,7 +72,7 @@ bool JudgeIsInsert(const PV& satECFPV, const Pos& station3DPos, const Pos& satPR
     }
     else
     {
-        dAngle = acos(dDot/vInsert.Length());
+        dAngle = acos((std::max)(-1.0,(std::min)(1.0,dDot/vInsert.Length())));
         /// 计算与z=1平面相交的点
         double dScale = 1.0 / vInsert.GetZ();
         vInsert *= dScale;
@@ -195,32 +192,10 @@ double CalSolarAltitude(double dMJD,const Pos& gruondStationGeo)
     return(dElev);
 }
 
-/// 计算叉乘
-double CalCross(const STK_Point &rP1, const STK_Point &rP2, const STK_Point &rP)
-{
-    return((rP2.dX - rP1.dX) * (rP.dY - rP1.dY) -(rP.dX - rP1.dX) * (rP2.dY - rP1.dY));
-}
-
 /// 计算卫星旋转矩阵
 CMatrix CalSatMatrix(const PV &satPV)
 {
-    /// 构建卫星本体到全局的转换矩阵
-    CVector Pos(satPV.stP.dX,satPV.stP.dY,satPV.stP.dZ);
-    CVector rZ = -Pos;
-    CVector V(satPV.stV.dX,satPV.stV.dY,satPV.stV.dZ);
-
-    CVector rY = CVecMat::Cross(rZ , V);
-    CVector rX = CVecMat::Cross(rY,rZ);
-
-    rX.Normalize();
-    rY.Normalize();
-    rZ.Normalize();
-
-    CMatrix tmpMatrix(3,3);
-    tmpMatrix.SetRow(0,rX);
-    tmpMatrix.SetRow(1,rY);
-    tmpMatrix.SetRow(2,rZ);
-    return(tmpMatrix);
+    return CalSatMatrix(SatelliteToolKitDetail::PVToVector(satPV));
 }
 
 CMatrix CalSatMatrix(const CVector& vPV)
@@ -335,12 +310,5 @@ bool RectangleVisible(const double &dVisibleHAngle, const double &dVisibleVAngle
     {
         double dY= tan(dVisibleVAngle),dX=tan(dVisibleHAngle);
         return(fabs(vInsert.GetX())<dX&&fabs(vInsert.GetY())<dY);
-//        STK_Point point1={-dX,-dY},
-//                  point2={dX,-dY},
-//                  point3={dX,dY},
-//                  point4={-dX,dY},
-//                  pointP={vInsert.GetX(),vInsert.GetY()};
-//        return CalCross(point1,point2,pointP) * CalCross(point3,point4,pointP) >= 0
-//                && CalCross(point2,point3,pointP) * CalCross(point4,point1,pointP) >= 0;
     }
 }

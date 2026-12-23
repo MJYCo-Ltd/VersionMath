@@ -1,9 +1,8 @@
 ﻿#include <iostream>
-#include <Satellite/IRESInfo.h>
 #include <Satellite/Date.h>
 #include <Satellite/TimeSys.h>
 #include "sofa.h"
-#include "sofam.h"
+#include <VersionMathCommon.h>
 #include "CommonAlgorithm.h"
 
 /*****************************************
@@ -111,17 +110,7 @@ double CTimeSys::GetUT1() const
         return(0);
     }
 
-    /// 判断是否初始化
-    if(CIRESInfo::GetInstance()->IsInit())
-    {
-        return(m_dateUtc.GetMJD());
-    }
-    else
-    {
-        BulletinB tmpB;
-        CIRESInfo::GetInstance()->GetBulletinB(m_dateUtc.GetMJD(),tmpB);
-        return(m_dateUtc.GetMJD()+tmpB.dUT1_UTC/DAYSEC);
-    }
+    return GetEarthOrientation(m_dateUtc.GetMJD()).mjdUT1;
 }
 
 double CTimeSys::GetTDB() const

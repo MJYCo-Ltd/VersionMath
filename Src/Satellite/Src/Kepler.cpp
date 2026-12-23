@@ -8,7 +8,7 @@ using namespace std;
 #include <Satellite/CoorSys.h>
 #include <Satellite/Kepler.h>
 
-#include "sofam.h"
+#include <VersionMathCommon.h>
 #include "CommonAlgorithm.h"
 
 using namespace Satellite;
@@ -16,8 +16,6 @@ using namespace Aerospace;
 using namespace Math;
 #include "sofa.h"
 static const double eps_mach(numeric_limits<double>::epsilon());
-#define centralize_angle(x) (fmod( (x) + DPI * 10., D2PI))
-#define J0 (DJ00 - 2000. * 365.25)
 #define SQRT_2 1.41421356
 
 CKepler::CKepler(double dA, double dE, double dI, double dRAAN, double dMA, double dAP)
@@ -56,20 +54,7 @@ const CVector& CKepler::CalPV(double dT)
     /// 计算偏近点角
     dE  = EccAnom(dM,m_dE);
 
-    double dCosE = cos(dE);
-    double dSinE = sin(dE);
-
-
-    double dR = m_dA*(1.0-m_dE*dCosE);  /// 距离
-    double dV = m_dV/dR;    /// 速度
-
-
-    m_vPV(0) = m_dA*(dCosE-m_dE);
-    m_vPV(1) = m_dA*m_dFac*dSinE;
-    m_vPV(2) = m_vPV(5) = 0.;
-
-    m_vPV(3) = -dV*dSinE;
-    m_vPV(4) = dV*m_dFac*dCosE;
+    EllipticPlaneState(m_dA,m_dE,m_dFac,m_dV,dE,m_vPV);
 
     m_quatPQW.Translate(m_vPV,m_vPV);
 
@@ -81,12 +66,11 @@ CVector CKepler::State(const double &dGM, const CVector &vKep, double dT)
 {
     /// 变量
     double  a,e,i,Omega,omega,M,M0,n;
-    double  E,cosE,sinE, fac, R,V;
-    CVector  r(3),v(3);
+    CVector state(6);
 
     if(vKep.Size() < 6)
     {
-        return(r);
+        return CVector(3);
     }
 
     /// 开普勒六根数
@@ -106,19 +90,7 @@ CVector CKepler::State(const double &dGM, const CVector &vKep, double dT)
     };
 
     /// 计算偏近点角
-    E  = EccAnom(M,e);
-
-    cosE = cos(E);
-    sinE = sin(E);
-
-    /// 轨道平面坐标系下
-    fac = sqrt ( (1.0-e)*(1.0+e) );
-
-    R = a*(1.0-e*cosE);  /// 距离
-    V = sqrt(dGM*a)/R;    /// 速度
-
-    r.Set(a*(cosE-e), a*fac*sinE , 0.0 );
-    v.Set(-V*sinE   , +V*fac*cosE, 0.0 );
+    EllipticPlaneState(a,e,sqrt((1.0-e)*(1.0+e)),sqrt(dGM*a),EccAnom(M,e),state);
 
     double dTempMat[3][3];
     iauIr(dTempMat);
@@ -128,19 +100,15 @@ CVector CKepler::State(const double &dGM, const CVector &vKep, double dT)
     /// 轨道面到惯性系旋转矩阵
     CMatrix  PQW(dTempMat,3,3);
 
-    PQW.Translate(r,r);
-    PQW.Translate(v,v);
-//    r = PQW*r;
-//    v = PQW*v;
-
-    return(CVecMat::Stack(r,v));
+    PQW.Translate(state,state);
+    return state;
 }
 
 /// 根据位置速度，计算经典根数
 CVector CKepler::Elements(const double &dGM, const CVector &vY)
 {
     CVector  r,v,h;
-    double  H, u, R;
+    double  u, R;
     double  eCosE, eSinE, e2, E, nu;
     double  a,e,i,Omega,omega,M;
 
@@ -154,12 +122,14 @@ CVector CKepler::Elements(const double &dGM, const CVector &vY)
     v = vY.slice(3,5);
 
     h = CVecMat::Cross(r,v);
-    H = CVecMat::Norm(h);
-
     Omega = atan2 ( h(0), -h(1) );                     /// 升交点赤经
     Omega = Modulo(Omega,D2PI);
     i     = atan2 ( sqrt(h(0)*h(0)+h(1)*h(1)), h(2) ); /// 轨道倾角
-    u     = atan2 ( r(2)*H, -r(0)*h(1)+r(1)*h(0) );    // Arg. of latitude
+    // Project onto the orbit-plane basis, which also works for equatorial
+    // prograde and retrograde orbits where the ascending node is arbitrary.
+    const double x = r(0)*cos(Omega) + r(1)*sin(Omega);
+    const double y = (-r(0)*sin(Omega) + r(1)*cos(Omega))*cos(i) + r(2)*sin(i);
+    u = atan2(y,x);
 
     R  = CVecMat::Norm(r);                         /// 地心距离
 
@@ -176,7 +146,7 @@ CVector CKepler::Elements(const double &dGM, const CVector &vY)
 
     nu = atan2(sqrt(1.0-e2)*eSinE, eCosE-e2);          /// 真近点角
 
-    omega = Modulo(u-nu,D2PI);                         /// 近地点幅角
+    omega = iauAnp(u-nu);                             /// 近地点幅角
 
     /// 返回开普勒六根数
     return(CVector(a,e,i,Omega,omega,M));
@@ -239,7 +209,7 @@ CVector CKepler::Elements(const double &dGM, const double &dMjd1, const double &
     e  = sqrt ( ecos_nu*ecos_nu + esin_nu*esin_nu ); /// 偏心率
     nu = atan2(esin_nu,ecos_nu);                     /// 真近点角
 
-    omega = Modulo(u-nu,D2PI);                       /// 近地点辐角
+    omega = iauAnp(u-nu);                           /// 近地点辐角
 
     /// 半长轴和平动角速度
 
@@ -286,6 +256,10 @@ CVector CKepler::ClassicalElements(const double& dGM, const CVector& vY)
     const double dist = vecR.Length();
     const double v2 = CVecMat::Dot(vecV,vecV);
     double inv_major_axis = 2. / dist - v2 / dGM;
+    // Both public state-to-elements entries use the same elliptic inverse.
+    // Retain the existing hyperbolic/parabolic path below.
+    if(inv_major_axis > 0.)
+        return Elements(dGM,vY);
     double dNInvMajo;
 
     h = CVecMat::Cross(vecR,vecV);
@@ -331,27 +305,13 @@ CVector CKepler::ClassicalElements(const double& dGM, const CVector& vY)
     /// 轨道离心率
     ecc = de = sqrt( ecc2);
 
-    if( fabs(ecc)<1e-3)            /* for purely circular orbits,  e is */
-    {                              /* arbitrary in the orbit plane; choose */
-        for( i = 0; i < 3; ++i)    /* r normalized                         */
-        {
-            e(i) = vY(i) / dist;
-        }
-    }
-    else                           /* ..(0)nd if it's not circular,  */
+    for( i = 0; i < 3; ++i)
     {
-        for( i = 0; i < 3; ++i)     /* normalize e:                  */
-        {
-            e(i) /= ecc;
-        }
+        e(i) /= ecc;
     }
 
-    if( ecc < .9)
+    // Non-elliptic orbit: retain the perihelion formulation near e = 1.
     {
-        dNInvMajo = (1. - ecc) / inv_major_axis;
-    }
-    else        /* at eccentricities near one,  the above suffers  */
-    {           /* a loss of precision problem,  and we switch to: */
         const double gm_over_h0 = dGM / h0;
         const double perihelion_speed = gm_over_h0 +
                 sqrt( gm_over_h0 * gm_over_h0 - inv_major_axis * dGM);
@@ -406,15 +366,7 @@ CVector CKepler::ClassicalElements(const double& dGM, const CVector& vY)
         const double sin_E = r_sin_true_anom * inv_major_axis / dSqrtE;
 
 
-        if( inv_major_axis > 0.)          /* 椭圆 */
-        {
-            const double ecc_anom = atan2( sin_E, cos_E);
-
-            dM = ecc_anom * (1 - ecc)
-                    - ecc * ecc_anom * remaining_terms( -ecc_anom * ecc_anom);
-
-        }
-        else                             /* 双曲线 */
+        // Hyperbolic anomaly; elliptic states returned through Elements above.
         {
             /// G++ 用
             /// const double ecc_anom = atanh( sin_E / cos_E);
@@ -452,20 +404,11 @@ bool CKepler::Classical2TLE(const CVector &vKep, const double &dJDEpoch,
     /// 计算卫星周期
     const double t0 =
         vKep(0) * sqrt( vKep(0) / GM_Earth);
-    double incl = vKep(2);
-    double asc_node = vKep(3);
-    double arg_per = vKep(4);
-    double mean_anomaly = vKep(5);
-
     tle.epoch = dJDEpoch;
-          /* The elements are in J2000,  but TLEs are given  */
-          /* in epoch of date: */
-//    convert_elements( 2000., (dJDEpoch - J0) / DJY,
-//                     &incl, &asc_node, &arg_per);     /* conv_ele.cpp */
-    tle.xincl = centralize_angle( incl);
-    tle.xnodeo = centralize_angle( asc_node);
-    tle.omegao = centralize_angle( arg_per);
-    tle.xmo = centralize_angle( mean_anomaly);
+    tle.xincl = vKep(2);
+    tle.xnodeo = vKep(3);
+    tle.omegao = vKep(4);
+    tle.xmo = vKep(5);
     tle.xno = DAYSEC/D2PI/t0;
     tle.eo = vKep(1);
           /* Address these three values later: */
@@ -622,8 +565,8 @@ CVector CKepler::Instant2Mean(const CVector &rIKep)
         meta = rIKep(1)*sin(rIKep(4)) - ST[4];
         mlamda = rIKep(4) + rIKep(5) - ST[5];
         ME(1) = sqrt(mksi*mksi+meta*meta);
-        ME(4) = Modulo(atan2(meta,mksi)+D2PI,D2PI);
-        ME(5) = Modulo(mlamda-ME(4)+2*D2PI,D2PI);
+        ME(4) = iauAnp(atan2(meta,mksi));
+        ME(5) = iauAnp(mlamda-ME(4));
     }
     return (ME);
 }
@@ -647,8 +590,8 @@ CVector CKepler::Mean2Instant(const CVector &rMKep)
     double eta = rMKep(1)*sin(rMKep(4)) + ShortTerm[4];
     double lamda = rMKep(4) + rMKep(5) + ShortTerm[5];
     InstKepler(1) = sqrt(ksi*ksi + eta*eta);
-    InstKepler(4) = Modulo(atan2(eta,ksi) + D2PI,D2PI);
-    InstKepler(5) = Modulo(lamda - InstKepler(4) + 2*D2PI,D2PI);
+    InstKepler(4) = iauAnp(atan2(eta,ksi));
+    InstKepler(5) = iauAnp(lamda - InstKepler(4));
     return (InstKepler);
 }
 
@@ -658,11 +601,11 @@ double CKepler::TrueAnom(double de, double dM)
     double E = EccAnom(dM,de);
     if(de<=1.0)
     {
-        return (Modulo(atan2(sqrt(1-de*de)*sin(E),cos(E)-de)+D2PI,D2PI));
+        return iauAnp(atan2(sqrt(1-de*de)*sin(E),cos(E)-de));
     }
     else
     {
-        return (Modulo(atan2(-sqrt(de*de-1)*sinh(E),cosh(E)-de)+D2PI,D2PI));
+        return iauAnp(atan2(-sqrt(de*de-1)*sinh(E),cosh(E)-de));
     }
 }
 
@@ -674,7 +617,7 @@ double CKepler::MeanAnom(double da, double de, double dT)
     double E;
     if(de<1.0)
     {
-        E = Modulo(atan2(r*sin(dT)/da/sqrt(1-de*de),r/da*cos(dT)+de)+D2PI,D2PI);
+        E = iauAnp(atan2(r*sin(dT)/da/sqrt(1-de*de),r/da*cos(dT)+de));
         return(E - de*sin(E));
     }
     else if(de>1.0)

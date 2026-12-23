@@ -1,0 +1,40 @@
+# Math · 基础数学与数值算法
+
+当调用方需要向量和矩阵运算、姿态旋转、插值或积分器时使用 Math。模块提供通用数值能力，不持有地理坐标或卫星业务状态。项目入口见 [仓库说明](../../README.md) 和 [Src 开发与验证说明](../Readme.txt)。
+
+## 职责与公开入口
+
+公共头文件集中在 [`Inc/Math`](../../Inc/Math)，导出宏由 [`Math_global.h`](../../Inc/Math/Math_global.h) 定义。主要类型位于 `Math` 命名空间，常用插值和积分器位于 `Numerical` 命名空间。`CMemPool` 是全局类。模块编译入口为 [`Math.pro`](Math.pro)，实现位于 [`Src`](Src)。
+
+| 能力 | 公开入口 | 实现与职责 |
+| --- | --- | --- |
+| 向量和矩阵 | [`Vector.h`](../../Inc/Math/Vector.h)、[`Matrix.h`](../../Inc/Math/Matrix.h)、[`VecMat.h`](../../Inc/Math/VecMat.h) | [`Vector.cpp`](Src/Vector.cpp) 和 [`Matrix.cpp`](Src/Matrix.cpp) 管理数据及基本运算。[`VecMat.cpp`](Src/VecMat.cpp) 提供点积、叉积、范数、旋转矩阵、转置、求逆、矩阵乘法及向量变换。三维基础运算和 3×3 路径复用 SOFA，其他维度使用通用循环。 |
+| 姿态表示 | [`Quaternion.h`](../../Inc/Math/Quaternion.h)、[`YPRAngle.h`](../../Inc/Math/YPRAngle.h)、[`EulerAngle.h`](../../Inc/Math/EulerAngle.h) | [`Quaternion.cpp`](Src/Quaternion.cpp)、[`YPRAngle.cpp`](Src/YPRAngle.cpp) 和 [`EulerAngle.cpp`](Src/EulerAngle.cpp) 分别实现四元数运算、YPR 姿态角转换和欧拉角序列矩阵生成。`CYPRAngle` 将六种轴序及其别名映射到 `CEulerAngle`，共用同一套矩阵生成逻辑。SOFA 的轴旋转函数按左乘累积，因此 `RPY(roll,pitch,yaw)` 的矩阵等于 `E321(yaw,pitch,roll)`。 |
+| 插值 | [`Intpol.h`](../../Inc/Math/Intpol.h) | [`Intpol.cpp`](Src/Intpol.cpp) 中的 `Numerical::Intpol` 提供 Neville、Lagrange、Newton 和三次样条标量接口，以及多分量向量三次样条。`ItCubicSpline` 的两个重载共用节点检查与三对角分解。多维样本只分解一次，逐维复用工作区。 |
+| 数值积分 | [`DE.h`](../../Inc/Math/DE.h)、[`RK4.h`](../../Inc/Math/RK4.h)、[`RKF78.h`](../../Inc/Math/RKF78.h)、[`GJ4.h`](../../Inc/Math/GJ4.h) | [`DE.cpp`](Src/DE.cpp) 中的 `Numerical::CDE` 提供变步长多步积分和插值。[CRK4](Src/RK4.cpp) 提供四阶 Runge–Kutta 步进，[CRKF78](Src/RKF78.cpp) 提供高阶 Runge–Kutta–Fehlberg 步进，[CGJ4](Src/GJ4.cpp) 提供定步长 Gauss–Jackson 轨道积分。调用方提供微分方程回调、状态维数和辅助数据。 |
+| 平面点与多边形 | [`Transit.h`](../../Inc/Math/Transit.h) | [`Transit.cpp`](Src/Transit.cpp) 中的 `Math::CTransit::ContainsPoint` 使用顶点的 X、Y 分量，按射线与多边形边界交点数的奇偶判断点是否在内部。 |
+| 通用数学函数 | [`MathCommonAlgorithm.h`](../../Inc/Math/MathCommonAlgorithm.h) | [`MathCommonAlgorithm.cpp`](Src/MathCommonAlgorithm.cpp) 提供角度归一化、模运算、限制输入范围的反三角函数、线性代数辅助和勒让德函数等通用能力。头文件将其定位为内部辅助，`Math::zero_to_two_pi` 保留为角度归一化兼容入口。 |
+| 内存分配 | [`MemPool.h`](../../Inc/Math/MemPool.h)、[`tlsf.h`](Inc/tlsf.h) | [`MemPool.cpp`](Src/MemPool.cpp) 中的 `CMemPool` 以单例管理池化内存，并使用 [`tlsf.c`](Src/tlsf.c)。`CVector` 和 `CMatrix` 使用该池管理数据缓冲区。TLSF 头文件是实现支撑，日常调用优先使用向量和矩阵接口。 |
+| SOFA 天文基础 | [`Sofa/sofa.h`](../../Inc/Math/Sofa/sofa.h)、[`Sofa/sofam.h`](../../Inc/Math/Sofa/sofam.h) | SOFA 的 C API、常数和矩阵、时间、坐标、天文计算由 Math 统一编译。`Math.pro` 收集 [Src/Sofa](Src/Sofa) 中的 247 个库源文件，从 `sofa.h` 原型生成 Windows 导出表。其他模块通过 Math 库调用，不重复编译 SOFA。 |
+
+## 常见调用路径
+
+- 线性代数从 `CVector`、`CMatrix` 开始，组合运算通过 `CVecMat`。需要处理多组三维向量时，使用矩阵变换接口，并先用 `CVecMat::IsValid` 检查和准备输出空间。
+- 姿态角可由 `CYPRAngle` 或 `CEulerAngle` 转成矩阵，再用于 `CMatrix`、`CQuaternion` 或向量旋转。角度单位为弧度，调用前明确约定轴序和左右乘方向。以绕 Z 轴正转 90° 为例，`R_z(π/2) * X` 得到 `−Y`，`X * R_z(π/2)` 得到 `Y`。
+- 插值调用 `Numerical::Intpol` 的对应标量或向量重载。微分方程求解先实现匹配的回调签名，再配置积分器并调用步进或积分方法。
+- `CVector`、`CMatrix` 的存储和基础运算属于 Math。地理坐标、椭球选择和测地线由 [GisMath](../GisMath/README.md) 负责，轨道与时间系统由 [Satellite](../Satellite/README.md) 负责，轨道任务和可见性由 [SatelliteToolKit](../SatelliteToolKit/README.md) 负责，集成示例和回归入口见 [TestSTK](../TestSTK/README.md)。
+
+## 批量变换的两个入口
+
+[`VectorMatrix3.h`](Inc/VectorMatrix3.h) 将分行存储的矩阵复制到连续的 3×3 数组。下面两个入口共用 `TransformVectors3`，逐组三个分量调用 SOFA 的 `iauRxp`，都支持原地变换。
+
+| 入口 | 输入与输出约定 |
+| --- | --- |
+| `CVecMat::IsValid` → `CVecMat::CalReault` | 前者要求非空输入且维数是 3 的倍数，必要时扩大输出。后者要求矩阵有 3 列、至少 3 行，只使用前三行。分组不完整或输出不足返回 `false`。若绕过前者，后者对非空矩阵和空输入直接返回 `true`。 |
+| `CMatrix::Translate` | 要求 3×3 矩阵和至少三个输入分量。只转换完整的三元组，按需扩大输出，尾部不足三个分量的部分不处理。 |
+
+## 使用限制
+
+- `CVector` 和 `CMatrix` 的下标访问不做边界检查。向量缩至零时释放缓冲区并清空指针，可重新分配。维度不兼容时，部分运算符会输出诊断并返回空结果。三维叉积只接受三个分量。
+- `ItCubicSpline` 要求至少两个有限且严格递增的节点，查询点也要有限。向量重载要求节点和样本数一致、各样本维数相同。区间外返回最近端点，校验失败时标量返回 0，向量返回空向量。
+- 向量、矩阵、四元数和数值积分器的实例都不应在未同步的多线程间共享。调用者负责同步对象状态和回调辅助数据。`CMemPool` 负责缓冲区分配与回收，不替代对象生命周期管理。

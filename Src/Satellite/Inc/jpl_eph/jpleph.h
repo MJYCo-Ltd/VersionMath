@@ -40,6 +40,10 @@ Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA
 #define DLL_FUNC
 #endif
 
+#ifdef __WATCOMC__
+   #include <stdbool.h>
+#endif
+
 #ifdef __cplusplus
 extern "C" {
 #endif
@@ -47,7 +51,7 @@ extern "C" {
 void * DLL_FUNC jpl_init_ephemeris( const char *ephemeris_filename,
                                              char nam[][6], double *val);
 void DLL_FUNC jpl_close_ephemeris( void *ephem);
-int DLL_FUNC jpl_state( void *ephem, const double et, const int list[12],
+int DLL_FUNC jpl_state( void *ephem, const double et, const int list[14],
                           double pv[][6], double nut[4], const int bary);
 int DLL_FUNC jpl_pleph( void *ephem, const double et, const int ntarg,
                       const int ncent, double rrd[], const int calc_velocity);
@@ -56,10 +60,7 @@ long DLL_FUNC jpl_get_long( const void *ephem, const int value);
 int DLL_FUNC make_sub_ephem( void *ephem, const char *sub_filename,
                               const double start_jd, const double end_jd);
 double DLL_FUNC jpl_get_constant( const int idx, void *ephem, char *constant_name);
-
-#ifdef __cplusplus
-}
-#endif
+const char * DLL_FUNC jpl_get_ephem_name( const void *ephem);
 
          /* Following are constants used in          */
          /* jpl_get_double( ) and jpl_get_long( ):   */
@@ -81,11 +82,9 @@ double DLL_FUNC jpl_get_constant( const int idx, void *ephem, char *constant_nam
          /* jpl_state() and jpl_pleph():                 */
 #define JPL_EPH_OUTSIDE_RANGE                (-1)
 #define JPL_EPH_READ_ERROR                   (-2)
-#define JPL_EPH_NO_NUTATIONS_IN_EPHEMERIS    (-3)
-#define JPL_EPH_NO_LIBRATIONS_IN_EPHEMERIS   (-4)
+#define JPL_EPH_QUANTITY_NOT_IN_EPHEMERIS    (-3)
 #define JPL_EPH_INVALID_INDEX                (-5)
 #define JPL_EPH_FSEEK_ERROR                  (-6)
-#define JPL_EPH_NO_TT_MINUS_TDB_DATA         (-7)
 
 int DLL_FUNC jpl_init_error_code( void);
 
@@ -106,3 +105,8 @@ int DLL_FUNC jpl_init_error_code( void);
 #define JPL_INIT_NOT_CALLED              -9
 
 #define jpl_get_pvsun( ephem) ((double *)((char *)ephem + 248))
+
+
+#ifdef __cplusplus
+}
+#endif

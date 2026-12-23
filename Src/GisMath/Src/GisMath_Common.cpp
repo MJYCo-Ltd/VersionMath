@@ -9,11 +9,7 @@
  *****************************************************/
 
 geod_geodesic       PJ_GEOD;
-GisMath::ELLIPSOID  EM_TYPE(GisMath::WGS_84);
-bool                S_INIT(false);
-double              EARTH_DA(0);
-double              EARTH_DB(0);
-double              EARTH_DF(0);
+static bool         S_INIT(false);
 /// 检查是否初始化
 void CheckInit()
 {
@@ -26,24 +22,28 @@ void CheckInit()
 /// 初始化地理信息系统
 void GisMath::InitGis(ELLIPSOID typeEllipsoid)
 {
+    double a, f;
     switch (typeEllipsoid)
     {
     case BJ_54:
-    case WGS_72:
+        a = 6378245.0;
+        f = 1.0 / 298.3;
+        break;
     case GRS_80:
     case CGCS_2000:
-        iauEform(typeEllipsoid,&EARTH_DA,&EARTH_DF);
-        EM_TYPE = typeEllipsoid;
+        iauEform(GRS_80,&a,&f);
         break;
+    case WGS_72:
+        iauEform(WGS_72,&a,&f);
+        break;
+    case WGS_84:
     default:
-        iauEform(WGS84,&EARTH_DA,&EARTH_DF);
-        EM_TYPE = WGS_84;
+        iauEform(WGS_84,&a,&f);
         break;
     }
 
     /// 初始化系数
-    geod_init(&PJ_GEOD,EARTH_DA,EARTH_DF);
-    EARTH_DB = PJ_GEOD.b;
+    geod_init(&PJ_GEOD,a,f);
     S_INIT = true;
 }
 
@@ -101,5 +101,5 @@ bool GisMath::CalLineInterEllipsoid(const Math::CVector& pt,const Math::CVector&
 bool GisMath::CalLineInterEarth(const Math::CVector &pt, const Math::CVector &stDir, Math::CVector &rInsertPos)
 {
     CheckInit();
-    return(CalLineInterEllipsoid(pt,stDir,rInsertPos,EARTH_DA,EARTH_DB));
+    return(CalLineInterEllipsoid(pt,stDir,rInsertPos,PJ_GEOD.a,PJ_GEOD.b));
 }

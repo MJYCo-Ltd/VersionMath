@@ -17,19 +17,10 @@ along with this program; if not, write to the Free Software
 Foundation, Inc., 51 Franklin Street, Fifth Floor, Boston, MA
 02110-1301, USA.    */
 
-            /* A JPL binary ephemeris header contains five doubles and */
-            /* (up to) 41 int32_t integers,  so:                          */
-#define JPL_HEADER_SIZE (5 * sizeof( double) + 41 * sizeof( int32_t))
-            /* ...also known as 5 * 8 + 41 * 4 = 204 bytes.   */
-
-
             /* Thus far,  no DE ephems use eighteen terms in the Chebyshev */
             /* expansion.  There's an assert to catch it if this changes.. */
 #define MAX_CHEBY          18
 
-#pragma pack(1)
-
-typedef unsigned int uint32_t;
 struct interpolation_info
    {
    double posn_coeff[MAX_CHEBY], vel_coeff[MAX_CHEBY], twot;
@@ -53,8 +44,8 @@ struct jpl_eph_data {
    double *cache;
    struct interpolation_info iinfo;
    FILE *ifile;
+   char name[32];       /* "DE430t", "INPOP-19c",  etc. */
    };
-#pragma pack()
 
 /* 2014 Mar 25:  notes about the file structure :
 
@@ -101,7 +92,20 @@ Bytes 0- 83:  first line ("JPL Planetary Ephemeris DExxx/LExxx")
          recsize = 8 * ncoeff;  ncoeff,  thus far,  has been...
          ncoeff = 773 for DE-102
          ncoeff = 826 for DE-200 & 202
-         ncoeff = 1018 for DE-403, 405, 406, 410, 414, 421, 422, 423, 424, 430, 431,
-         ncoeff = 728 for DE-406
-         ncoeff = 982 for DE-432, DE-432t
+         ncoeff = 1018 for DE-403, 405, 410, 413, 414, 418, 421, 422,
+                              423, 424, 430, 431, 433, 434, 435, 436,
+                              438, 440, 441
+         ncoeff = 728 for DE-404, 406
+         ncoeff = 938 for DE-432
+         ncoeff = 982 for DE-430t, 432t
+         ncoeff = 1122 for DE-436t, 440t
+         ncoeff = 1042 for DE-438t
+
+406 JD 625360.500 to 2816848.500 (years -2999.821 to 3000.146)
+410 JD 2436912.500 to 2458832.500 (years 1959.938 to 2019.952)
+422 JD 625648.500 to 2816816.500 (years -2999.032 to 3000.059)
+430 JD 2287184.500 to 2688976.500 (years 1550.005 to 2650.052)
+431 JD -3027215.500 to 7930192.500 (years -13000.029 to 16999.719)
+432-440t : JD 2287184.500 to 2688976.500 (years 1550.005 to 2650.052)
+441 JD -3100015.500 to 8000016.5 (years -13200 to 17191)
 */
