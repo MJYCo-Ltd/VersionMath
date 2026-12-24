@@ -14,7 +14,7 @@ using namespace Math;
 using namespace SGP4Funcs;
 
 CSGP4::CSGP4(const string &strLine1, const string &strLine2):
-    m_bValid(false),m_dEpochMJD(-1.)
+    m_strTLE{},m_bValid(false),m_dEpochMJD(-1.)
 {
     m_pTle = new elsetrec{};
     SetTLE(strLine1,strLine2);
@@ -39,7 +39,6 @@ bool CSGP4::SetTLE(const string &strLine1, const string &strLine2)
     m_bValid = false;
     m_dEpochMJD = -1.;
     m_Oribit.Resize(0);
-    memset(m_strTLE, 0, sizeof(m_strTLE));
     *m_pTle = elsetrec{};
 
     if(strLine1.size()<FIRSTVALUELENGTH || strLine2.size()<SECONDVALUELENGTH)
@@ -48,7 +47,7 @@ bool CSGP4::SetTLE(const string &strLine1, const string &strLine2)
     }
 
     // Vallado rewrites fixed columns through column 69. Preserve the historical
-    // minimum lengths by padding optional fields, and keep the stored TLE intact.
+    // minimum lengths by padding optional fields for parsing.
     char lines[2][130] = {};
     const string* input[] = {&strLine1, &strLine2};
     for(int i = 0; i < 2; ++i)
@@ -72,8 +71,6 @@ bool CSGP4::SetTLE(const string &strLine1, const string &strLine2)
         return false;
 
     *m_pTle = parsed;
-    for(int i = 0; i < 2; ++i)
-        memcpy(m_strTLE[i], input[i]->data(), min(input[i]->size(), size_t(TLELENGTH - 1)));
     m_Oribit.Resize(6);
 
     /// 计算相关系数

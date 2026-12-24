@@ -18,6 +18,10 @@
 using namespace Aerospace;
 using namespace Math;
 
+namespace {
+bool SphereBlocked(const CVector& first, const CVector& second, const CVector* ray = nullptr);
+}
+
 /// 判断时间是否有效
 bool JudgeTimeValid(const BJTime &stStartTime, const BJTime &stEndTime,
                     double& dMJDStart, double& dMJDEnd)
@@ -69,7 +73,7 @@ bool JudgeIsInsert(const PV& satECFPV, const Pos& station3DPos, const Pos& satPR
         return false;
     }
     dAngle = acos((std::max)(-1.0,(std::min)(1.0,dDot/length)));
-    if(fabs(dDot) < DF_ZERO || dDot < 0 || InsertEarth(satECFPV.stP,station3DPos))
+    if(fabs(dDot) < DF_ZERO || dDot < 0 || SphereBlocked(Pos,StationPos,&vGlobal))
     {
         return(false);
     }
@@ -99,6 +103,12 @@ bool InsertEarth(const Pos &rPos1, const Pos &rPos2)
 
 bool InsertEarth(const CVector &vR1, const CVector &vR2)
 {
+    return SphereBlocked(vR1,vR2);
+}
+
+namespace {
+bool SphereBlocked(const CVector& vR1, const CVector& vR2, const CVector* ray)
+{
     double dR1 = vR1.Length();
 
     double dDot = CVecMat::Dot(vR1,vR2);
@@ -112,22 +122,21 @@ bool InsertEarth(const CVector &vR1, const CVector &vR2)
         return(false);
     }
 
-    CVector vR3 = vR1 - vR2;
-
     CVector vCross = CVecMat::Cross(vR1,vR2);
     double dS = vCross.Length();
-    double dC = vR3.Length();
-
-    double dR = dS / dC;
-
-    return(dR < R_Earth);
+    return dS / (ray ? ray->Length() : (vR1-vR2).Length()) < R_Earth;
+}
 }
 
 bool InsertEllipseEarth(const CVector& vR1,const CVector& vR2)
 {
+    const CVector ray = vR2-vR1;
+    return SatelliteToolKitDetail::EllipsoidBlocked(vR1,ray,ray.Length());
+}
+
+bool SatelliteToolKitDetail::EllipsoidBlocked(const CVector& vR1, const CVector& vGlobal, double dLength)
+{
     CVector vInsertEarth(3);
-    CVector vGlobal = vR2 - vR1;
-    double dLength = vGlobal.Length();
     double dInsertLength;
     if(GisMath::CalLineInterEarth(vR1,vGlobal,vInsertEarth))
     {
@@ -324,7 +333,7 @@ bool CanIntersection(const Pos &satPos, const CVector &rDir, const double &dMaxA
     return((dSatSigm + dMaxAngle) >= dSigm);
 }
 
-double FieldOfViewMargin(double horizontal, double vertical, double angle,
+static double FieldOfViewMargin(double horizontal, double vertical, double angle,
                          const CVector& direction, ShapeType shape)
 {
     if (shape == eEllipse && fabs(vertical-horizontal) < 1e-10)
@@ -338,14 +347,10 @@ double FieldOfViewMargin(double horizontal, double vertical, double angle,
     return (std::min)(1.0-fabs(x),1.0-fabs(y));
 }
 
-bool EllipseVisible(const double &horizontal, const double &vertical,
-                    const double &angle, const CVector &direction)
+bool FieldOfViewVisible(double horizontal, double vertical, double angle,
+                        const CVector& direction, ShapeType shape, double* margin)
 {
-    return FieldOfViewMargin(horizontal,vertical,angle,direction,eEllipse) >= 0.0;
-}
-
-bool RectangleVisible(const double &horizontal, const double &vertical,
-                      const double &angle, const CVector &direction)
-{
-    return FieldOfViewMargin(horizontal,vertical,angle,direction,eRectangle) > 0.0;
+    const double value = FieldOfViewMargin(horizontal,vertical,angle,direction,shape);
+    if (margin) *margin = value;
+    return shape == eEllipse ? value >= 0.0 : value > 0.0;
 }

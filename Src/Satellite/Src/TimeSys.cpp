@@ -4,6 +4,7 @@
 #include "sofa.h"
 #include <VersionMathCommon.h>
 #include "CommonAlgorithm.h"
+#include "EarthRotation.h"
 
 /*****************************************
   各时统的转换关系
@@ -110,7 +111,7 @@ double CTimeSys::GetUT1() const
         return(0);
     }
 
-    return GetEarthOrientation(m_dateUtc.GetMJD()).mjdUT1;
+    return SatelliteDetail::GetEarthOrientation(m_dateUtc.GetMJD()).mjdUT1;
 }
 
 double CTimeSys::GetTDB() const

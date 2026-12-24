@@ -4,7 +4,7 @@
 
 ## 模块组织
 
-[Satellite.pro](Satellite.pro) 生成不依赖 Qt 运行时的库，依赖 [Math](../Math/README.md) 的向量、矩阵、插值和 SOFA，以及 [GisMath](../GisMath/README.md) 的地理坐标转换。公开头位于根目录 `Inc/Satellite`，自有实现位于本目录 `Src`，内部共享算法放在 [CommonAlgorithm.h](Inc/CommonAlgorithm.h) 和 [CommonAlgorithm.cpp](Src/CommonAlgorithm.cpp)。
+[Satellite.pro](Satellite.pro) 生成不依赖 Qt 运行时的库，依赖 [Math](../Math/README.md) 的向量、矩阵、插值和 SOFA，以及 [GisMath](../GisMath/README.md) 的地理坐标转换。公开头位于根目录 `Inc/Satellite`，自有实现位于本目录 `Src`，地球定向与参考系旋转放在 [EarthRotation.h](Inc/EarthRotation.h)，其他内部共享算法见 [CommonAlgorithm.h](Inc/CommonAlgorithm.h) 和 [CommonAlgorithm.cpp](Src/CommonAlgorithm.cpp)。
 
 命名空间沿用现有接口。时间和坐标类主要在 `Aerospace`，轨道与光学类在 `Satellite`，受力和大气在 `Physical`。重力场读取类实际位于拼写为 `Phycical` 的命名空间，调用时需保留该名称。
 
@@ -62,7 +62,7 @@ SGP4 固定采用 WGS72、改进模式和非交互解析，历元保留 JD 整�
 - `CKepler::State` 和 `CJ2::CalPV` 共用轨道面状态计算及 `RotateOrbitalPlaneState`。J2 仍先计算角度漂移，二体实例的 `CKepler::CalPV` 复用固定姿态四元数。
 - 正角归一化使用 `iauAnp`。迭代残差仍保留有符号 `Modulo`，不能一概改成正角。
 
-`CIRESInfo` 是公报数据的统一持有者。内部 `GetEarthOrientation` 查询一次公报，同时生成 UT1 MJD 和弧度极移，供 `GetUT1`、`TEME2ECF`、`J20002ECF` 使用。每次调用都会重新查询，结果不跨调用缓存。
+`CIRESInfo` 是公报数据的统一持有者。`GetEarthOrientation` 从一条公报生成 UT1 MJD 和弧度极移，供 `GetUT1` 和 `EarthRotations` 使用，结果不跨调用缓存。`CCoorSys::TEME2ECF`、`CCoorSys::J20002ECF` 和混合星座 PDOP 使用同一份内部旋转实现，按需生成一套或两套矩阵。J2000 路径先算岁差章动，再将格林尼治平恒星时与春分点修正相加、归一化后旋转，最后施加极移。分两次旋转再相乘会改变舍入顺序，在卫星几何条件较差时可能放大 PDOP 偏差。
 
 公报中的 UT1−UTC 为秒，除以 `DAYSEC` 后加到 UTC MJD，极移由角秒转换为弧度。未加载或查询越界时使用零修正。单条记录只匹配与该条记录完全相同的 MJD，两条记录线性插值，三条及以上采用局部三点插值。文件由应用调用 `CIRESInfo::Init` 提供，本模块不会联网更新。
 
@@ -78,11 +78,13 @@ JPL DE 二进制文件由应用提供，`CJPLEphemeris` 只公开位置查询。
 
 `CAtmosphere::IsInit()` 在构造后即为真，表示对象已建立，不表示加载过外部资料。头文件中的文件 `Init` 只有注释，没有可调用实现。其余列出的主要计算入口都有函数体，但历史上下行光行代码尚不构成完整链路模型。下行在非零 `nPos` 时使用的样本起点与时间起点不一致，上行当前用旋转前后站点之差求时延，不能直接用于卫星到站的精密光行解算。阴影和折射是独立实现。
 
+为保持 DLL 二进制兼容，`CSGP4::m_strTLE` 和 `CSTKGraveModel::m_bNormal` 保留原有位置。`SetTLE` 不再反复清空和复制原始文本。`CJPLEphemeris::m_pInstance` 保留原导出符号，实际单例由 `GetInstance()` 内的局部静态对象持有。
+
 ## 并发调用
 
 | 资源 | 同步范围和调用约定 |
 | --- | --- |
-| `CSGP4` | `CalPV` 将解析后的记录复制到本次传播的局部变量，同一份固定 TLE 可并发、乱序查询。设置新 TLE、销毁实例时需要独占。实例拥有原始记录指针，不要按值复制对象。 |
+| `CSGP4` | `SetTLE` 使用局部可写缓冲区解析两行文本，解析成功后保留轨道记录。`CalPV` 将解析后的记录复制到本次传播的局部变量，同一份固定 TLE 可并发、乱序查询。设置新 TLE、销毁实例时需要独占。实例拥有原始记录指针，不要按值复制对象。 |
 | `CKepler`、`CJ2` | `CalPV` 返回实例内部状态的引用，各工作线程应独立构造传播器。 |
 | `CJPLEphemeris` | 单例地址稳定。`Realse()` 关闭文件并清除初始化状态。打开、关闭、状态读取与完整位置查询互斥，保护文件指针和星历缓存。查询前后可能发生关闭，应直接检查本次结果。 |
 | `CIRESInfo` | 查询共享读锁，加载公报独占写锁。一次查询只能读取一版公报。 |

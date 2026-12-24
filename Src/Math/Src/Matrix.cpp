@@ -29,6 +29,23 @@ double** AllocateMatrixRows(unsigned int rows, unsigned int cols)
     }
     return data;
 }
+
+template <typename Source, typename SourceRow>
+double** InitializeMatrix(unsigned int rows, unsigned int cols, Source source,
+                          SourceRow sourceRow)
+{
+    if (!source || rows == 0 || cols == 0)
+        return nullptr;
+
+    double** data = AllocateMatrixRows(rows, cols);
+    if (!data)
+        return nullptr;
+
+    const size_t rowBytes = sizeof(**data) * cols;
+    for (unsigned int i = 0; i < rows; ++i)
+        memcpy(data[i], sourceRow(source, i), rowBytes);
+    return data;
+}
 }
 
 static double sBuffer[9]={1,0,0,0,1,0,0,0,1};
@@ -63,31 +80,14 @@ CMatrix::CMatrix (unsigned int dim1, unsigned int dim2)
 
 /// 复制构造函数
 CMatrix::CMatrix (const CMatrix& rM)
+    : m_unRow(rM.m_unRow), m_unCol(rM.m_unCol)
 {
-    /// 如果要复制的对象为空矩阵，则直接将矩阵置空
-    if(rM.IsEmpty())
-    {
-        InitAttr();
-        return;
-    }
-
-    unsigned int i,j;
-    m_unRow = rM.m_unRow;
-    m_unCol = rM.m_unCol;
-    /// 开辟空间
-    m_ppdM = AllocateMatrixRows(m_unRow, m_unCol);
+    m_ppdM = InitializeMatrix(m_unRow, m_unCol, rM.m_ppdM,
+                              [](double** source, unsigned int i) { return source[i]; });
     if (!m_ppdM)
     {
         InitAttr();
         return;
-    }
-
-    j = sizeof(**m_ppdM)*m_unCol;
-    /// 初始化
-    for (i=0; i<m_unRow; ++i)
-    {
-        /// 一行一行的复制
-        memcpy(m_ppdM[i],rM.m_ppdM[i],j);
     }
 }
 
@@ -101,57 +101,26 @@ CMatrix::CMatrix(CMatrix &&rM)
 
 /// 通过数组构造
 CMatrix::CMatrix (const double* p, unsigned int dim1, unsigned int dim2)
+    : m_unRow(dim1), m_unCol(dim2)
 {
-    /// 防止数组指向非法地址，或者索引值错误
-    if(0 == p || dim1 < 1 || dim2 < 1)
-    {
-        InitAttr();
-        return;
-    }
-
-    unsigned int i,j;
-    m_unRow = dim1;
-    m_unCol = dim2;
-    /// 开辟空间
-    m_ppdM = AllocateMatrixRows(m_unRow, m_unCol);
+    m_ppdM = InitializeMatrix(m_unRow, m_unCol, p,
+                              [dim2](const double* source, unsigned int i) { return source + static_cast<size_t>(i) * dim2; });
     if (!m_ppdM)
     {
         InitAttr();
         return;
     }
-    j = sizeof(**m_ppdM)*m_unCol;
-    /// 初始化
-    for (i=0; i<m_unRow; ++i)
-    {
-        memcpy(m_ppdM[i],p+i*m_unCol,j);
-    }
-
 }
 
 CMatrix::CMatrix(const double p[3][3], unsigned int dim1, unsigned int dim2)
+    : m_unRow(dim1), m_unCol(dim2)
 {
-    /// 防止数组指向非法地址，或者索引值错误
-    if(0 == p || dim1 < 1 || dim2 < 1)
-    {
-        InitAttr();
-        return;
-    }
-
-    unsigned int i,j;
-    m_unRow = dim1;
-    m_unCol = dim2;
-    /// 开辟空间
-    m_ppdM = AllocateMatrixRows(m_unRow, m_unCol);
+    m_ppdM = InitializeMatrix(m_unRow, m_unCol, dim2 <= 3 ? p : nullptr,
+                              [](const double (*source)[3], unsigned int i) { return source[i]; });
     if (!m_ppdM)
     {
         InitAttr();
         return;
-    }
-    j = sizeof(**m_ppdM)*m_unCol;
-    /// 初始化
-    for (i=0; i<m_unRow; ++i)
-    {
-        memcpy(m_ppdM[i],p[i],j);
     }
 }
 

@@ -34,4 +34,5 @@ HEADERS += \
     Inc/jpl_eph/jpl_int.h \
     Inc/jpl_eph/jpleph.h \
     Inc/NrlMsise_00/nrlmsise-00.h \
+    Inc/EarthRotation.h \
     Inc/CommonAlgorithm.h

@@ -30,8 +30,15 @@
 #include <Math/Sofa/sofa.h>
 
 std::vector<Satellite_Element> CreatePdopMEOConstellation(const BJTime& epoch);
+std::vector<Satellite_Element> CreatePdopMixedConstellation(const BJTime& epoch);
+std::vector<Period> SampleTleVisibility(ShapeType shape,double halfAngle);
 
 namespace {
+const std::string nearLine1="1 00005U 58002B   00179.78495062  .00000023  00000-0  28098-4 0  4753";
+const std::string nearLine2="2 00005  34.2682 348.7242 1859667 331.7664  19.3264 10.82419157413667";
+const Pos passStation={148.985919040746,-0.720995642613,0};
+const BJTime passStart(2000,6,28,2,45,0,0),passEnd(2000,6,28,2,55,0,0);
+
 bool Check(bool condition, const char *name)
 {
     if(!condition) std::cerr << "FAIL: " << name << '\n';
@@ -69,6 +76,12 @@ double BeijingMjd(const BJTime& time)
 {
     return Aerospace::CDate(time.nYear,time.uMonth,time.uDay,time.uHour,time.uMinute,
                             time.uSecond+time.uMSecond/1000.0,Aerospace::BJ).GetMJD();
+}
+
+double UtcMjd(const BJTime& time)
+{
+    return Aerospace::CDate(time.nYear,time.uMonth,time.uDay,time.uHour,time.uMinute,
+                            time.uSecond+time.uMSecond/1000.0,Aerospace::UTC).GetMJD();
 }
 
 BJTime BeijingCalendar(double utcMjd)
@@ -151,6 +164,20 @@ bool MathRegression()
                 Near(inPlace(3),1,1e-12) && Near(inPlace(4),0,1e-12),
                 "Math in-place batched rotation");
 
+    const double flat[]={1,2,3,4,5,6};
+    const double padded[3][3]={{1,2,99},{3,4,98},{5,6,97}};
+    const CMatrix flatMatrix(flat,3,2), paddedMatrix(padded,3,2);
+    const CMatrix nullFlat(static_cast<const double*>(nullptr),3,2);
+    const CMatrix nullPadded(static_cast<const double (*)[3]>(nullptr),3,2);
+    const bool sourceShapes=flatMatrix.Row()==3 && flatMatrix.Col()==2 && paddedMatrix.Row()==3 && paddedMatrix.Col()==2;
+    ok &= Check(sourceShapes,"Math matrix source constructor dimensions");
+    if(sourceShapes) for(unsigned int row=0;row<3;++row) for(unsigned int col=0;col<2;++col)
+    {
+        ok &= Check(flatMatrix(row,col)==flat[row*2+col] && paddedMatrix(row,col)==padded[row][col],
+                    "Math flat and padded matrix source stride");
+    }
+    ok &= Check(nullFlat.IsEmpty() && nullPadded.IsEmpty(),"Math null matrix sources remain empty");
+    ok &= Check(CMatrix(padded,1,4).IsEmpty(),"Math rejects padded matrix columns exceeding source row width");
     CMatrix m(2,3);
     m(0,0)=1; m(0,1)=2; m(0,2)=3;
     m(1,0)=4; m(1,1)=5; m(1,2)=6;
@@ -368,6 +395,30 @@ bool GisOffsetRegression()
         ok &= CheckNear(dx,c[6],1e-7,"GIS offset round trip X");
         ok &= CheckNear(dy,c[7],1e-7,"GIS offset round trip Y");
         ok &= CheckNear(dz,c[8],1e-7,"GIS offset round trip Z");
+        Math::CVector origin,target;
+        const bool converted=GisMath::LBH2XYZ(Math::CVector(c[0],c[1],c[2]),origin) &&
+                             GisMath::LBH2XYZ(Math::CVector(lon2,lat2,height2),target);
+        ok &= Check(converted && origin.Size()==3 && target.Size()==3,"GIS public path Cartesian fixture dimensions");
+        if(!converted || origin.Size()!=3 || target.Size()!=3) continue;
+        double az=0,el=0,dist=0,expectedAz=0,expectedEl=0,expectedDist=0;
+        ok &= Check(GisMath::CalAzElGeo(c[0],c[1],c[2],lon2,lat2,height2,az,el,dist)==0 &&
+                    GisMath::CalAzElXYZ(origin(0),origin(1),origin(2),target(0),target(1),target(2),
+                                       expectedAz,expectedEl,expectedDist)==0,"GIS geographic and Cartesian angle paths");
+        ok &= CheckNear(az,expectedAz,1e-12,"GIS azimuth public path equivalence");
+        ok &= CheckNear(el,expectedEl,1e-12,"GIS elevation public path equivalence");
+        ok &= CheckNear(dist,expectedDist,1e-7,"GIS distance public path equivalence");
+        const Math::CMatrix frame=GisMath::GLOBAL2LOCAL(c[0],c[1]);
+        const Math::CMatrix attitude=Math::CVecMat::R_z(c[3])*Math::CVecMat::R_x(-c[4])*Math::CVecMat::R_y(-c[5]);
+        ok &= Check(frame.Row()==3 && frame.Col()==3 && attitude.Row()==3 && attitude.Col()==3,
+                    "GIS public path rotation matrix dimensions");
+        if(frame.Row()!=3 || frame.Col()!=3 || attitude.Row()!=3 || attitude.Col()!=3) continue;
+        const Math::CVector local=frame*(target-origin);
+        const Math::CVector expected=local*attitude;
+        ok &= Check(expected.Size()==3,"GIS public path local vector dimensions");
+        if(expected.Size()!=3) continue;
+        ok &= CheckNear(dx,expected(0),1e-7,"GIS attitude X public matrix path equivalence");
+        ok &= CheckNear(dy,expected(1),1e-7,"GIS attitude Y public matrix path equivalence");
+        ok &= CheckNear(dz,expected(2),1e-7,"GIS attitude Z public matrix path equivalence");
     }
     return ok;
 }
@@ -443,6 +494,59 @@ bool KeplerRegression()
     return ok;
 }
 
+bool CheckPdopGeometry(const std::vector<Satellite_Element>& satellites,const BJTime& epoch,const Pos& station)
+{
+    bool ok=true;
+    double stationX=0,stationY=0,stationZ=0;
+    const bool stationConverted=GisMath::LBH2XYZ(station.dX*DD2R,station.dY*DD2R,
+                                                  station.dZ,stationX,stationY,stationZ);
+    ok &= Check(stationConverted,"Satellite PDOP independent station conversion");
+    bool hasTle=false,visibleTle=false;
+    std::vector<Math::CVector> visibleRows;
+    for(size_t satellite=0;satellite<satellites.size();++satellite)
+    {
+        hasTle |= satellites[satellite].elemType==SAT_TLE;
+        SatellitePos track;
+        const bool propagated=satellites[satellite].elemType==SAT_TLE ?
+            SGP4(epoch,epoch,1000,satellites[satellite].stTLE.sLine1,satellites[satellite].stTLE.sLine2,track) :
+            TwoBody(epoch,epoch,60,satellites[satellite].stKepler,track);
+        ok &= Check(propagated && track.vECF.size()==1,"Satellite PDOP independent propagation point fixture");
+        if(propagated && track.vECF.size()==1 && stationConverted)
+        {
+            PV target{};
+            target.stP=track.vECF[0].stP;
+            const Pos ground={stationX,stationY,stationZ};
+            if(IsVisible(target.stP,ground,5*DD2R))
+            {
+                visibleTle |= satellites[satellite].elemType==SAT_TLE;
+                Math::CVector los(target.stP.dX-stationX,target.stP.dY-stationY,target.stP.dZ-stationZ);
+                los.Normalize();
+                Math::CVector row(4);
+                row(0)=los(0); row(1)=los(1); row(2)=los(2); row(3)=-1;
+                visibleRows.push_back(row);
+            }
+        }
+    }
+    ok &= Check(visibleRows.size()>=4,"Satellite PDOP independent fixture has sufficient visible satellites");
+    if(visibleRows.size()>=4)
+    {
+        Math::CMatrix geometry(static_cast<unsigned int>(visibleRows.size()),4);
+        for(size_t i=0;i<visibleRows.size();++i) geometry.SetRow(static_cast<unsigned int>(i),visibleRows[i]);
+        const Math::CMatrix inverse=Math::CVecMat::Inv(Math::CVecMat::Transp(geometry)*geometry);
+        ok &= Check(bool(inverse),"Satellite PDOP independent geometry matrix is invertible");
+        if(inverse)
+        {
+            const std::vector<double> independentPdop=CalPDOP(satellites,epoch,epoch,60,station);
+            ok &= Check(independentPdop.size()==1,"Satellite CalPDOP single epoch output");
+            if(independentPdop.size()==1)
+                ok &= CheckNear(independentPdop[0],std::sqrt(inverse(0,0)+inverse(1,1)+inverse(2,2)),1e-10,
+                                "Satellite CalPDOP equals independently propagated visible geometry");
+        }
+    }
+    ok &= Check(!hasTle || visibleTle,"Satellite independent mixed PDOP includes visible TLE" );
+    return ok;
+}
+
 bool SatelliteRegression()
 {
     bool ok = true;
@@ -484,8 +588,8 @@ bool SatelliteRegression()
     if(j2000RoundTrip.Size()==6)
         for(int i=0;i<6;++i) ok &= CheckNear(j2000RoundTrip(i),coords(i),1e-7,"Satellite six-component coordinate round trip");
 
-    const std::string near1="1 00005U 58002B   00179.78495062  .00000023  00000-0  28098-4 0  4753";
-    const std::string near2="2 00005  34.2682 348.7242 1859667 331.7664  19.3264 10.82419157413667";
+    const std::string& near1=nearLine1;
+    const std::string& near2=nearLine2;
     const std::string deep1="1 04632U 70093B   04031.91070959 -.00000084  00000-0  10000-3 0  9955";
     const std::string deep2="2 04632  11.4628 273.1101 1450506 207.6000 143.9350  1.20231981 44145";
     Satellite::CSGP4 near(near1,near2);
@@ -668,6 +772,16 @@ bool SatelliteRegression()
     double groundX=0,groundY=0,groundZ=0;
     GisMath::LBH2XYZ(3*DD2R,2*DD2R,0,groundX,groundY,groundZ);
     const Pos offAxisGround={groundX,groundY,groundZ};
+    const Pos noAttitude={0,0,0};
+    const Pos boundaryTarget={6999999,std::tan(0.1),0};
+    const Math::CVector boundaryLocal=CalSatMatrix(angleSatA)*Math::CVector(-1,std::tan(0.1),0);
+    const double boundaryAngle=std::acos(boundaryLocal(2)/boundaryLocal.Length());
+    ok &= Check(EllipseVisible(angleSatA,boundaryTarget,noAttitude,boundaryAngle,boundaryAngle,Rota_PRY),
+                "Satellite ellipse includes exact angular boundary");
+    // z=1 and x=tan(horizontal) give an exact rectangle edge. A smaller
+    // vertical angle exercises the edge test instead of the inner cone.
+    ok &= Check(!RectangleVisible(angleSatA,boundaryTarget,noAttitude,0.1,0.01,Rota_PRY),
+                "Satellite rectangle excludes exact angular boundary");
     const RotateType rotationTypes[]={Rota_PRY,Rota_PYR,Rota_RYP,Rota_RPY,Rota_YPR,Rota_YRP};
     const RotateType rotationAliases[]={Rota_YXZ,Rota_YZX,Rota_XZY,Rota_XYZ,Rota_ZYX,Rota_ZXY};
     for(int i=0;i<6;++i)
@@ -703,50 +817,7 @@ bool SatelliteRegression()
     const std::vector<Satellite_Element> meo=CreatePdopMEOConstellation(meoStart);
     const BJTime meoEnd(2024,1,1,16,0,0,0);
     const Pos benchmarkStation={-70.0,40.0,0.0};
-    double stationX=0,stationY=0,stationZ=0;
-    GisMath::InitGis(GisMath::WGS_84);
-    const bool stationConverted=GisMath::LBH2XYZ(benchmarkStation.dX*DD2R,benchmarkStation.dY*DD2R,
-                                                  benchmarkStation.dZ,stationX,stationY,stationZ);
-    std::vector<Math::CVector> visibleRows;
-    Satellite_Element visibleMEO{};
-    bool foundVisibleMEO=false;
-    for(size_t satellite=0;satellite<meo.size();++satellite)
-    {
-        SatellitePos track;
-        const bool propagated=TwoBody(meoStart,meoStart,60,meo[satellite].stKepler,track);
-        ok &= Check(propagated && track.vECF.size()==1,"Satellite PDOP independent TwoBody point fixture");
-        if(propagated && track.vECF.size()==1 && stationConverted)
-        {
-            PV target{};
-            target.stP=track.vECF[0].stP;
-            const Pos ground={stationX,stationY,stationZ};
-            if(IsVisible(target.stP,ground,5*DD2R))
-            {
-                if(!foundVisibleMEO) { visibleMEO=meo[satellite]; foundVisibleMEO=true; }
-                Math::CVector los(target.stP.dX-stationX,target.stP.dY-stationY,target.stP.dZ-stationZ);
-                los.Normalize();
-                Math::CVector row(4);
-                row(0)=los(0); row(1)=los(1); row(2)=los(2); row(3)=-1;
-                visibleRows.push_back(row);
-            }
-        }
-    }
-    ok &= Check(visibleRows.size()>=4,"Satellite PDOP independent fixture has sufficient visible satellites");
-    if(visibleRows.size()>=4)
-    {
-        Math::CMatrix geometry(static_cast<unsigned int>(visibleRows.size()),4);
-        for(size_t i=0;i<visibleRows.size();++i) geometry.SetRow(static_cast<unsigned int>(i),visibleRows[i]);
-        const Math::CMatrix inverse=Math::CVecMat::Inv(Math::CVecMat::Transp(geometry)*geometry);
-        ok &= Check(bool(inverse),"Satellite PDOP independent geometry matrix is invertible");
-        if(inverse)
-        {
-            const std::vector<double> independentPdop=CalPDOP(meo,meoStart,meoStart,60,benchmarkStation);
-            ok &= Check(independentPdop.size()==1,"Satellite CalPDOP single epoch output");
-            if(independentPdop.size()==1)
-                ok &= CheckNear(independentPdop[0],std::sqrt(inverse(0,0)+inverse(1,1)+inverse(2,2)),1e-10,
-                                "Satellite CalPDOP equals independently propagated visible geometry");
-        }
-    }
+    ok &= CheckPdopGeometry(meo,meoStart,benchmarkStation);
     std::string savedThreads;
     bool hadThreads=false;
 #ifdef _WIN32
@@ -773,22 +844,8 @@ bool SatelliteRegression()
     };
     ok &= Check(setThreadCount("1"),"Satellite sets serial PDOP worker count");
     const std::vector<double> serialPdop=CalPDOP(meo,meoStart,meoEnd,60,benchmarkStation);
-    std::vector<Satellite_Element> mixedMEO=meo;
-    Satellite_Element tleMEO{};
-    tleMEO.elemType=SAT_TLE;
-    const Math::CVector tleElements(visibleMEO.stKepler.dA,visibleMEO.stKepler.dE,visibleMEO.stKepler.dI,
-                                    visibleMEO.stKepler.dRAAN,visibleMEO.stKepler.dW,visibleMEO.stKepler.dMA);
-    const Aerospace::CDate tleEpoch(meoStart.nYear,meoStart.uMonth,meoStart.uDay,meoStart.uHour,
-                                     meoStart.uMinute,meoStart.uSecond,Aerospace::BJ);
-    char tleLines[2][73]{};
-    const bool createdTle=foundVisibleMEO && Satellite::CKepler::Classical2TLE(tleElements,tleEpoch.GetJD(),50001,tleLines);
-    ok &= Check(createdTle,"Satellite visible MEO TLE fixture generation");
-    if(createdTle)
-    {
-        tleMEO.stTLE.sLine1=tleLines[0];
-        tleMEO.stTLE.sLine2=tleLines[1];
-    }
-    mixedMEO.push_back(tleMEO);
+    const std::vector<Satellite_Element> mixedMEO=CreatePdopMixedConstellation(meoStart);
+    ok &= Check(mixedMEO.size()==25,"Satellite visible MEO TLE fixture generation" );
     const std::vector<double> mixedSerial=CalPDOP(mixedMEO,meoStart,meoEnd,60,benchmarkStation);
     ok &= Check(setThreadCount("4"),"Satellite sets parallel PDOP worker count");
     const std::vector<double> parallelPdop=CalPDOP(meo,meoStart,meoEnd,60,benchmarkStation);
@@ -849,9 +906,8 @@ bool SatelliteRegression()
                                 "Satellite concurrent CalPDOP deterministic order");
     }
 
-    const BJTime visibleStart(2000,6,28,2,45,0,0),visibleEnd(2000,6,28,2,55,0,0);
     Satellite_Element visibleTle=tleSeed;
-    const Pos station={148.985919040746,-0.720995642613,0};
+    const Pos& station=passStation;
     const Pos zeroAttitude={0,0,0};
     const double expectedDuration[][2]={{39.99085,40.02063},{134.50875,134.61436},{3.94547,3.94817}};
     const double angles[]={10*DD2R,30*DD2R,1*DD2R};
@@ -862,9 +918,7 @@ bool SatelliteRegression()
         for(int shapeIndex=0;shapeIndex<2;++shapeIndex)
         {
             const ShapeType shape=shapes[shapeIndex];
-            const std::vector<Period> periods=VisiblePeriod(visibleStart,visibleEnd,visibleTle,station,
-                                                             Rota_PRY,zeroAttitude,angles[angleIndex],
-                                                             angles[angleIndex],shape);
+            const std::vector<Period> periods=SampleTleVisibility(shape,angles[angleIndex]);
             if(angleIndex==2) narrowPeriods[shapeIndex]=periods;
             ok &= Check(periods.size()==1,"Satellite visibility periods are deduplicated");
             if(periods.size()==1)
@@ -887,13 +941,8 @@ bool SatelliteRegression()
         }
     if(narrowPeriods[0].size()==1 && narrowPeriods[1].size()==1)
     {
-        const auto utcMjd=[](const BJTime& calendar)
-        {
-            return Aerospace::CDate(calendar.nYear,calendar.uMonth,calendar.uDay,calendar.uHour,calendar.uMinute,
-                                    calendar.uSecond+calendar.uMSecond/1000.0,Aerospace::UTC).GetMJD();
-        };
-        const double first=std::min(utcMjd(narrowPeriods[0][0].stStart),utcMjd(narrowPeriods[1][0].stStart));
-        const double last=std::max(utcMjd(narrowPeriods[0][0].stEnd),utcMjd(narrowPeriods[1][0].stEnd));
+        const double first=std::min(UtcMjd(narrowPeriods[0][0].stStart),UtcMjd(narrowPeriods[1][0].stStart));
+        const double last=std::max(UtcMjd(narrowPeriods[0][0].stEnd),UtcMjd(narrowPeriods[1][0].stEnd));
         SatellitePos sampledPass;
         ok &= Check(SGP4(BeijingCalendar(first-2/86400.0),BeijingCalendar(last+2/86400.0),1000,
                         visibleTle.stTLE.sLine1,visibleTle.stTLE.sLine2,sampledPass),
@@ -911,9 +960,9 @@ bool SatelliteRegression()
                 // against the propagated TLE baseline; new calendars are Beijing.
                 ok &= CheckNear(sampled[0].dDurationTime,expectedDuration[2][shapeIndex],0.02,
                                 "Satellite sampled ground passage matches one-degree TLE duration");
-                ok &= CheckNear((BeijingMjd(sampled[0].stStart)-utcMjd(narrowPeriods[shapeIndex][0].stStart))*86400.0,0,0.02,
+                ok &= CheckNear((BeijingMjd(sampled[0].stStart)-UtcMjd(narrowPeriods[shapeIndex][0].stStart))*86400.0,0,0.02,
                                 "Satellite sampled Beijing entry and TLE UTC entry denote same instant");
-                ok &= CheckNear((BeijingMjd(sampled[0].stEnd)-utcMjd(narrowPeriods[shapeIndex][0].stEnd))*86400.0,0,0.02,
+                ok &= CheckNear((BeijingMjd(sampled[0].stEnd)-UtcMjd(narrowPeriods[shapeIndex][0].stEnd))*86400.0,0,0.02,
                                 "Satellite sampled Beijing exit and TLE UTC exit denote same instant");
             }
         }
@@ -923,7 +972,13 @@ bool SatelliteRegression()
                                                      zeroAttitude,10*DD2R,10*DD2R,eEllipse);
     ok &= Check(clipped.size()==1,"Satellite clipped visibility interval retained");
     if(clipped.size()==1)
+    {
         ok &= CheckNear(clipped[0].dDurationTime,2.0,0.01,"Satellite visibility clipped to requested endpoints");
+        ok &= CheckNear((UtcMjd(clipped[0].stStart)-BeijingMjd(clipStart))*86400,0,0.002,
+                        "Satellite TLE clipped start endpoint remains UTC");
+        ok &= CheckNear((UtcMjd(clipped[0].stEnd)-BeijingMjd(clipEnd))*86400,0,0.002,
+                        "Satellite TLE clipped end endpoint remains UTC");
+    }
     return ok;
 }
 
@@ -1385,6 +1440,13 @@ bool DataRegression(const std::string& root)
     if(j2000ToEcf.Row()==3 && composed.Row()==3)
         for(unsigned int i=0;i<3;++i) for(unsigned int j=0;j<3;++j)
             ok &= CheckNear(composed(i,j),j2000ToEcf(i,j),1e-12,"Satellite J2000-to-ECF shared UT1/polar-motion path");
+    const BJTime mixedEpoch=BeijingCalendar(51544.5);
+    Aerospace::BulletinB mixedBulletin;
+    ok &= Check(Aerospace::CIRESInfo::GetInstance()->GetBulletinB(BeijingMjd(mixedEpoch),mixedBulletin),
+                "Satellite mixed PDOP epoch covered by loaded IERS");
+    const std::vector<Satellite_Element> mixedSats=CreatePdopMixedConstellation(mixedEpoch);
+    ok &= Check(mixedSats.size()==25,"Satellite IERS mixed PDOP fixture");
+    ok &= CheckPdopGeometry(mixedSats,mixedEpoch,Pos{-70,40,0});
     CloseSatelliteToolKit();
     ok &= Check(retainedJpl->GetSunPos(time.GetTT()).IsEmpty(),
                 "Satellite retained JPL instance rejects query after close");
@@ -1397,6 +1459,14 @@ bool DataRegression(const std::string& root)
     CloseSatelliteToolKit();
     return ok;
 }
+}
+
+std::vector<Period> SampleTleVisibility(ShapeType shape,double halfAngle)
+{
+    Satellite_Element tle{}; tle.elemType=SAT_TLE;
+    tle.stTLE.sLine1=nearLine1;
+    tle.stTLE.sLine2=nearLine2;
+    return VisiblePeriod(passStart,passEnd,tle,passStation,Rota_PRY,Pos{0,0,0},halfAngle,halfAngle,shape);
 }
 
 std::vector<Satellite_Element> CreatePdopMEOConstellation(const BJTime& epoch)
@@ -1416,6 +1486,30 @@ std::vector<Satellite_Element> CreatePdopMEOConstellation(const BJTime& epoch)
         satellites.push_back(item);
     }
     return satellites;
+}
+
+std::vector<Satellite_Element> CreatePdopMixedConstellation(const BJTime& epoch)
+{
+    std::vector<Satellite_Element> satellites=CreatePdopMEOConstellation(epoch);
+    double x=0,y=0,z=0;
+    GisMath::LBH2XYZ(-70*DD2R,40*DD2R,0,x,y,z);
+    for(const Satellite_Element& item:satellites)
+    {
+        SatellitePos track;
+        if(!TwoBody(epoch,epoch,60,item.stKepler,track) || track.vECF.size()!=1 ||
+           !IsVisible(track.vECF[0].stP,Pos{x,y,z},5*DD2R)) continue;
+        const Kepler& k=item.stKepler;
+        const Math::CVector elements(k.dA,k.dE,k.dI,k.dRAAN,k.dW,k.dMA);
+        const Aerospace::CDate date(epoch.nYear,epoch.uMonth,epoch.uDay,epoch.uHour,epoch.uMinute,
+                                    epoch.uSecond+epoch.uMSecond/1000.0,Aerospace::BJ);
+        char lines[2][73]{};
+        if(!Satellite::CKepler::Classical2TLE(elements,date.GetJD(),50001,lines)) return {};
+        Satellite_Element tle{}; tle.elemType=SAT_TLE;
+        tle.stTLE.sLine1=lines[0]; tle.stTLE.sLine2=lines[1];
+        satellites.push_back(tle);
+        return satellites;
+    }
+    return {};
 }
 
 int RunRegressionTests(const std::string& dataRoot)

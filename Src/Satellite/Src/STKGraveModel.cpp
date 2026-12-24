@@ -23,7 +23,6 @@ using namespace Phycical;
 #define STK_ORDER      "Order"
 #define STK_GM         "Gm"
 #define STK_REFDITANCE "RefDistance"
-#define STK_NORMAL     "Normalized"
 #define STK_CS_BEGIN   "BEGIN Coefficients"
 #define STK_CS_END     "END Coefficients"
 

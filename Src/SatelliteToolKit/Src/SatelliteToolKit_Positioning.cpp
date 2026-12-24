@@ -16,6 +16,7 @@
 #include <Satellite/SGP4.h>
 #include <SatelliteToolKit/SatelliteToolKit.h>
 #include "../Inc/OrbitSampling.h"
+#include "../../Satellite/Inc/EarthRotation.h"
 #include "../Inc/SatelliteToolKitCommon.h"
 
 namespace {
@@ -127,22 +128,9 @@ std::vector<double> CalPDOP(const std::vector<Satellite_Element>& satellites,
             for (size_t index=first; index<last; ++index) {
                 const double mjd = grid.Mjd(index);
                 const double elapsed = grid.Elapsed(index);
-                Math::CMatrix temeRotation, j2000Rotation;
-                if (needsTeme)
-                    temeRotation = Aerospace::CCoorSys::TEME2ECF(mjd);
-                if (needsJ2000)
-                    j2000Rotation = Aerospace::CCoorSys::J20002ECF(mjd);
-                if ((needsTeme && (temeRotation.Row()!=3 || temeRotation.Col()!=3)) ||
-                    (needsJ2000 && (j2000Rotation.Row()!=3 || j2000Rotation.Col()!=3)))
-                    return false;
                 double temeMatrix[3][3], j2000Matrix[3][3];
-                for (int row=0; row<3; ++row)
-                    for (int col=0; col<3; ++col) {
-                        if (needsTeme)
-                            temeMatrix[row][col] = temeRotation(row,col);
-                        if (needsJ2000)
-                            j2000Matrix[row][col] = j2000Rotation(row,col);
-                    }
+                SatelliteDetail::EarthRotations(mjd,needsTeme ? temeMatrix : nullptr,
+                                               needsJ2000 ? j2000Matrix : nullptr);
                 double accumulated[16]{};
                 size_t visible = 0;
                 for (size_t j=0; j<satellites.size(); ++j) {

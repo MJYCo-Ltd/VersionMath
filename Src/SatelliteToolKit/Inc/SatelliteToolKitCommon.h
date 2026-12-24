@@ -16,6 +16,7 @@ double StationElevation(const StationFrame& station, const Pos& targetEcf, Pos* 
 double SolarElevation(double mjd, const StationFrame& station);
 Math::YPRROTATE RotationOrder(RotateType rotation);
 bool GroundIntersection(const CVector& position, const CVector& direction, Pos& result);
+bool EllipsoidBlocked(const CVector& first, const CVector& ray, double rayLength);
 }
 
 
@@ -40,8 +41,9 @@ bool EvaluateSatelliteVisibility(const PV& eye, const PV& target, double angle,
 bool EvaluateGroundVisibility(const PV& state, const Pos& ground, const Pos& attitude,
                              double horizontal, double vertical, RotateType rotation,
                              ShapeType shape, bool& visible, double& margin);
-double FieldOfViewMargin(double horizontal, double vertical, double angle,
-                         const CVector& direction, ShapeType shape);
+bool FieldOfViewVisible(double horizontal, double vertical, double angle,
+                        const CVector& direction, ShapeType shape, double* margin = nullptr);
+
 
 /**
  * @brief 判断点是否与载荷相交
@@ -54,31 +56,8 @@ double FieldOfViewMargin(double horizontal, double vertical, double angle,
 bool JudgeIsInsert(const PV& satECFPV, const Pos& station3DPos, const Pos& satPRY,
                    RotateType eRotate, CVector& vInsert, double &dAngle);
 
-///**
-// * @brief 判断两点是否被地球遮挡
-// * @param rPos1
-// * @param rPos2
-// * @return
-// */
-//bool  InsertEarth(const Pos& rPos1,const Pos& rPos2);
-//bool  InsertEarth(const CVector& vR1, const CVector& vR2);
 
-/**
- * @brief 计算卫星的旋转矩阵
- * @param satPV       卫星位置速度
- * @param satPRY      卫星姿态
- * @param eRotate     卫星旋转顺序
- * @return
- */
 CMatrix CalSatRoteMatrix(const PV& satPV, const Pos& satPRY, RotateType eRotate);
-
-///**
-// * @brief 通过卫星的位置姿态计算旋转矩阵
-// * @param satPV 卫星的位置 速度
-// * @return
-// */
-//CMatrix CalSatMatrix(const PV& satPV);
-//CMatrix CalSatMatrix(const CVector& vPV);
 
 /**
  * @brief 通过旋转模型计算旋转矩阵
@@ -105,22 +84,4 @@ double CalSolarAltitude(double dMJD, const Pos& gruondStationGeo);
  */
 bool CanIntersection(const Pos& satPos, const CVector &rDir, const double& dMaxAngle);
 
-/**
- * @brief 判断角度是否在椭圆内
- * @param dHAngle
- * @param dVAngle
- * @param dAngle
- * @return
- */
-bool EllipseVisible(const double& dVisibleHAngle, const double& dVisibleVAngle, const double& dAngle, const CVector& vInsert);
-
-/**
- * @brief 判断角度是否在矩形内
- * @param dVisibleHAngle
- * @param dVisibleVAngle
- * @param dAngle
- * @param vInsert
- * @return
- */
-bool RectangleVisible(const double& dVisibleHAngle, const double& dVisibleVAngle, const double& dAngle, const CVector& vInsert);
 #endif // SATELLITETOOLKITCOMMON_H

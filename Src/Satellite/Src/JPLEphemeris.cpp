@@ -13,6 +13,7 @@ namespace {
 std::mutex jplMutex;
 }
 
+// Retained for ABI compatibility; GetInstance owns the actual singleton.
 CJPLEphemeris* CJPLEphemeris::m_pInstance = 0;
 
 CJPLEphemeris* CJPLEphemeris::GetInstance()

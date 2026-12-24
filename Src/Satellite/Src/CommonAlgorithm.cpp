@@ -23,21 +23,6 @@ static const double eps_mach(numeric_limits<double>::epsilon());
 #define AE 1.0
 #define J1900 (2451545.5 - 36525. - 1.)
 
-/// 极移矩阵
-void PoleMatrix (const double& dX, const double& dY, double dTemp[3][3])
-{
-    iauRy(-dX,dTemp);
-    iauRx(-dY,dTemp);
-}
-
-EarthOrientation GetEarthOrientation(double mjdUTC)
-{
-    BulletinB bulletin;
-    CIRESInfo::GetInstance()->GetBulletinB(mjdUTC,bulletin);
-    return {mjdUTC + bulletin.dUT1_UTC/DAYSEC,
-            bulletin.dPX*DAS2R, bulletin.dPY*DAS2R};
-}
-
 /// 计算时间
 double CalP(double dT)
 {

@@ -317,14 +317,8 @@ vector<Period> VisiblePeriod(const BJTime& stStartTime,
                              const Pos& satPRY, double dHAngle, double dVAngle,
                              ShapeType emType)
 {
-    typedef bool (*Judge)(const double&,const double&,const double&,const CVector&);
-    Judge judge;
-    switch (emType)
-    {
-    case eEllipse: judge = EllipseVisible; break;
-    case eRectangle: judge = RectangleVisible; break;
-    default: return {};
-    }
+    if (emType != eEllipse && emType != eRectangle)
+        return {};
     double start, end;
     if (!JudgeTimeValid(stStartTime,stEndTime,start,end))
         return {};
@@ -352,29 +346,29 @@ vector<Period> VisiblePeriod(const BJTime& stStartTime,
     };
     // One ECF predicate owns occultation, body attitude, and the off-axis angle
     // for coarse samples, closest-point refinement, and boundary bisection.
-    auto sampleAt = [&](double time, CVector& direction, double& angle, bool& inView) {
+    auto sampleAt = [&](double time, double& angle, bool& inView) {
+        CVector direction;
         PV state;
         if (!ecfAt(time,state))
             return false;
         inView = false;
-        angle = DBL_MAX;
         if (JudgeIsInsert(state,groundPV,satPRY,emRotate,direction,angle))
-            inView = judge(dHAngle,dVAngle,angle,direction);
+            inView = FieldOfViewVisible(dHAngle,dVAngle,angle,direction,emType);
         else
             angle = DBL_MAX;
         return true;
     };
     auto visibleAt = [&](double time, bool& inView) {
-        CVector direction;
         double angle;
-        return sampleAt(time,direction,angle,inView);
+        return sampleAt(time,angle,inView);
     };
     typedef std::pair<double,double> Range;
-    vector<Range> candidates;
+    struct Candidate { double first, second, before, after; };
+    const double unknown = std::numeric_limits<double>::quiet_NaN();
+    vector<Candidate> candidates;
     vector<Range> minima; // sample time and off-axis angle
-    bool entered = false;
     bool previousVisible = false;
-    double enter = start, previousTime = start;
+    double enter = start, previousTime = start, beforeEnter = unknown;
     double beforeAngle = DBL_MAX, previousAngle = DBL_MAX;
     const double countValue = ceil((end-start)/step);
     if (countValue >= static_cast<double>((std::numeric_limits<long long>::max)()))
@@ -383,31 +377,29 @@ vector<Period> VisiblePeriod(const BJTime& stStartTime,
     for (long long i=0; i<=count; ++i)
     {
         const double time = i == count ? end : start + i*step;
-        CVector direction;
         double angle;
         bool inView;
-        if (!sampleAt(time,direction,angle,inView))
+        if (!sampleAt(time,angle,inView))
             return {};
         if (i > 0 && !previousVisible && previousAngle < DBL_MAX &&
             previousAngle <= beforeAngle && previousAngle <= angle)
             minima.emplace_back(previousTime,previousAngle);
-        if (inView && !entered)
+        if (inView && !previousVisible)
         {
             enter = time;
-            entered = true;
+            beforeEnter = i > 0 ? previousTime : unknown;
         }
-        else if (!inView && entered)
+        else if (!inView && previousVisible)
         {
-            candidates.emplace_back(enter,previousTime);
-            entered = false;
+            candidates.push_back({enter,previousTime,beforeEnter,time});
         }
         beforeAngle = previousAngle;
         previousAngle = angle;
         previousTime = time;
         previousVisible = inView;
     }
-    if (entered)
-        candidates.emplace_back(enter,end);
+    if (previousVisible)
+        candidates.push_back({enter,end,beforeEnter,unknown});
     if (!previousVisible && previousAngle < DBL_MAX && previousAngle <= beforeAngle)
         minima.emplace_back(end,previousAngle);
 
@@ -415,40 +407,39 @@ vector<Period> VisiblePeriod(const BJTime& stStartTime,
     // supplies seeds for real passes shorter than the coarse orbital step.
     for (const Range& minimum : minima)
     {
-        double bestTime = minimum.first, bestAngle = minimum.second;
+        struct Sample { double time, angle; bool visible; };
+        Sample best{minimum.first,minimum.second,false};
         for (int sign : {-1,1})
         {
             double time = minimum.first + sign*step*0.5;
+            Sample sample{minimum.first,minimum.second,false};
             for (double delta=step*0.25; delta>periodTolerance; delta*=0.5)
             {
                 time = (std::max)(start,(std::min)(end,time));
-                CVector direction;
-                double angle;
-                bool inView;
-                if (!sampleAt(time,direction,angle,inView))
-                    return {};
-                if (angle <= bestAngle)
+                if (time == best.time)
+                    sample = best;
+                else if (time != sample.time)
                 {
-                    bestTime = time;
-                    bestAngle = angle;
+                    if (!sampleAt(time,sample.angle,sample.visible))
+                        return {};
+                    sample.time = time;
+                }
+                if (sample.angle <= best.angle)
+                {
+                    best = sample;
                     time += sign*delta;
                 }
                 else
                     time -= sign*delta;
             }
         }
-        CVector direction;
-        double angle;
-        bool inView;
-        if (!sampleAt(bestTime,direction,angle,inView))
-            return {};
-        if (inView)
-            candidates.emplace_back(bestTime,bestTime);
+        if (best.visible)
+            candidates.push_back({best.time,best.time,unknown,unknown});
     }
 
     // Expand every inside seed to an outside bracket, then bisect. A closest
     // point seed can be deep within an already-discovered pass.
-    auto boundary = [&](double seed, int sign, double& result) {
+    auto boundary = [&](double seed, int sign, double knownOutside, double& result) {
         const double limit = sign < 0 ? start : end;
         double inside = seed;
         while (inside != limit)
@@ -456,7 +447,9 @@ vector<Period> VisiblePeriod(const BJTime& stStartTime,
             double outside = inside + sign*step;
             outside = sign < 0 ? (std::max)(limit,outside) : (std::min)(limit,outside);
             bool inView;
-            if (!visibleAt(outside,inView))
+            if (outside == knownOutside)
+                inView = false;
+            else if (!visibleAt(outside,inView))
                 return false;
             if (inView)
             {
@@ -479,18 +472,11 @@ vector<Period> VisiblePeriod(const BJTime& stStartTime,
         return true;
     };
     vector<Range> ranges;
-    for (Range candidate : candidates)
+    for (const Candidate& candidate : candidates)
     {
-        bool firstVisible, lastVisible;
-        if (!visibleAt(candidate.first,firstVisible) || !visibleAt(candidate.second,lastVisible))
-            return {};
-        if (!firstVisible && !lastVisible)
-            continue;
-        if (!firstVisible) candidate.first = candidate.second;
-        if (!lastVisible) candidate.second = candidate.first;
         Range refined;
-        if (!boundary(candidate.first,-1,refined.first) ||
-            !boundary(candidate.second,1,refined.second))
+        if (!boundary(candidate.first,-1,candidate.before,refined.first) ||
+            !boundary(candidate.second,1,candidate.after,refined.second))
             return {};
         ranges.push_back(refined);
     }

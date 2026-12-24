@@ -7,6 +7,8 @@
 #include "sofa.h"
 #include <VersionMathCommon.h>
 #include "CommonAlgorithm.h"
+#include "EarthRotation.h"
+using namespace SatelliteDetail;
 
 using namespace Math;
 using namespace Aerospace;
@@ -23,26 +25,7 @@ bool TransformVectors(const Parameter& parameter, const CVector& input,
     return CVecMat::CalReault(rotation(parameter),input,output);
 }
 
-// SOFA-derived project calculation, not official SOFA and not endorsed by SOFA.
-// Retains the former nut80.c lunar-node expression, but uses the official
-// four-argument iauNut80. The project's equinox correction uses eps+deps and
-// -0.000009 (unlike iauEqeq94). Full license: Inc/Math/Sofa/sofa.h.
-double ProjectPrecessionNutation(double Mjd_TT, double matrix[3][3])
-{
-    double precession[3][3], nutation[3][3];
-    iauPmat76(DJM0, Mjd_TT, precession);
-    double dpsi, deps;
-    iauNut80(DJM0, Mjd_TT, &dpsi, &deps);
-    const double eps = iauObl80(DJM0, Mjd_TT);
-    iauNumat(eps, dpsi, deps, nutation);
-    iauRxr(nutation, precession, matrix);
 
-    const double t = ((DJM0 - DJ00) + Mjd_TT) / DJC;
-    const double om = iauAnpm(
-        (450160.280 + (-482890.539 + (7.455 + 0.008 * t) * t) * t)
-        * DAS2R + std::fmod(-5.0 * t, 1.0) * D2PI);
-    return dpsi*std::cos(eps+deps) + DAS2R*(0.00264*std::sin(om) - 0.000009*std::sin(om+om));
-}
 }
 
 /// 将TEME的矢量旋转到J2000坐标系下
@@ -102,19 +85,9 @@ bool CCoorSys::ECF2TEME(const double &dMJD, const CVector &vEcf, CVector &vTeme)
 /// TEME2ECF 的旋转矩阵
 CMatrix CCoorSys::TEME2ECF(const double &dMJD)
 {
-    if(dMJD < 1)
-    {
-        return (CMatrix::IDENTITY_MAT);
-    }
-
-    const EarthOrientation orientation = GetEarthOrientation(dMJD);
-
-    double dTemp[3][3];
-    iauIr(dTemp);
-    iauRz(iauGmst82(DJM0,orientation.mjdUT1),dTemp);
-
-    PoleMatrix(orientation.poleX,orientation.poleY,dTemp);
-    return(CMatrix(dTemp[0],3,3));
+    double matrix[3][3];
+    EarthRotations(dMJD,matrix,nullptr);
+    return CMatrix(matrix[0],3,3);
 }
 
 CMatrix CCoorSys::ECF2TEME(const double &dMJD)
@@ -137,24 +110,9 @@ bool CCoorSys::ECF2J2000(const double &dMJD, const CVector &vEcf, CVector &vJ200
 /// J2000到ECF的旋转矩阵
 CMatrix CCoorSys::J20002ECF(const double &dMJD)
 {
-    if(dMJD < 1)
-    {
-        return (CMatrix::IDENTITY_MAT);
-    }
-
-    const EarthOrientation orientation = GetEarthOrientation(dMJD);
-
-    /// 进行时间转换
-    CTimeSys timeSys(dMJD);
-    double dTT = timeSys.GetTT();
-
-    double dTemp[3][3];
-    const double equinoxCorrection = ProjectPrecessionNutation(dTT,dTemp);
-    iauRz(iauAnp(iauGmst82(DJM0,orientation.mjdUT1) + equinoxCorrection),dTemp);
-
-    PoleMatrix(orientation.poleX,orientation.poleY,dTemp);
-
-    return(CMatrix(dTemp[0],3,3));
+    double matrix[3][3];
+    EarthRotations(dMJD,nullptr,matrix);
+    return CMatrix(matrix[0],3,3);
 }
 
 /// ECF到J2000的旋转矩阵

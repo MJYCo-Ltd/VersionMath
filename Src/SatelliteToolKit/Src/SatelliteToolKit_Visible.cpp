@@ -55,7 +55,7 @@ bool EvaluateSatelliteVisibility(const PV& satECIPV, const PV& satoTherECIPV,
     double dAngle = acos((std::max)(-1.0,(std::min)(1.0,cosine)));
 
     margin = dConeAngle-dAngle;
-    const bool blocked = InsertEllipseEarth(satECIPV.stP,satoTherECIPV.stP);
+    const bool blocked = SatelliteToolKitDetail::EllipsoidBlocked(Pos,vGlobal,dLength);
     visible = !blocked && margin > 0.0;
     if (blocked)
         margin = -fabs(margin)-1e-12;
@@ -99,8 +99,7 @@ bool EvaluateGroundVisibility(const PV& satECFPV, const Pos& station3DPos,
     visible = false;
     if (forward)
     {
-        margin = FieldOfViewMargin(horizontal,vertical,angle,vInsert,shape);
-        visible = shape == eEllipse ? margin >= 0.0 : margin > 0.0;
+        visible = FieldOfViewVisible(horizontal,vertical,angle,vInsert,shape,&margin);
     }
     else if (margin >= 0.0)
         margin = -margin-1e-12;

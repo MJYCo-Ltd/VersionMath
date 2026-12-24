@@ -66,7 +66,7 @@ Windows 增量构建和测试
 
 SatelliteToolKit 接口补齐后，原有 31 个导出符号全部保留，新增已声明的 InsertOribit(const PV&, double)，共 32 个。新时段接口的北京时间约定和已有地面站重载的 UTC 约定见 Src/SatelliteToolKit/README.md。
 
-并发与 PDOP 验证
+并发改造的历史基准（截至 684e51c）
 ================
 
 在同一 Qt 6.11.1、MSVC x64 14.52 Debug 构建目录中，用 dumpbin /exports 比较并发改造前后的修饰名。Math 516、GisMath 22、Satellite 169、SatelliteToolKit 32，合计 739 个导出符号均未变化。旧客户端的内联读取需要重编才能使用新的同步逻辑，详见 Src/Satellite/README.md。
@@ -84,3 +84,29 @@ PDOP 耗时中位数（毫秒），24 颗二体卫星，步长 60 秒，未加�
 在本机强制最多 4 个任务时，24×42 和 24×43 的两组输入分处并行阈值两侧，采样到的进程线程数峰值分别为 4 和 8（含运行库线程）。调度规则见 Src/SatelliteToolKit/README.md，基准命令见 Src/TestSTK/README.md。构建目录内的 TestSTKd-parallel-baseline*.log、TestSTKd-parallel-verified-steady.log 及 TestSTKd-parallel-verified-stress.log 保留了本机对照结果。
 
 排障时若 MSVC 在受限环境中启动后停在首个源文件并报 C1902，先检查该环境能否访问 PDB 服务。本机在同一工具链的正常开发者环境中复用构建目录即可，无需清缓存或重装工具链。
+
+计算复用与兼容性验证
+====================
+
+本轮以提交 684e51c 在 verified 目录的 x64 Debug 产物为基线。仓库 Lib 下的早期 DLL 导出集合不同，未用作对照，也未被覆盖。公开 Inc 头文件未改动。dumpbin /exports 逐项比较导出序号和修饰名，Math 516、GisMath 22、Satellite 169、SatelliteToolKit 32 项全部一致。未重新链接的基线 TestSTKd.exe 在新版四个 DLL 上通过带数据回归。
+
+SOFA 官方测试、默认示例和 TestSTK 八组回归通过。使用 DE423 和 finals2000A.data，分别以 VERSIONMATH_THREADS 为 1、4、8 和无效字符串运行，均无外部数据跳过。省略目录时仅跳过外部数据检查，显式指定缺失目录时返回 1，非法基准轮数或模式返回 2。用例和参数见 Src/TestSTK/README.md。
+
+同一份 TestSTKd.exe 用 --samples 输出 17 位有效数字。以基线单线程为参照，单线程及 4 线程的 24 小时纯二体、混合星座各 1441 点逐项相同。TLE 短过境的两种形状共 30 个输出值逐项相同。只看校验和无法定位局部偏差。试验中先算 J2000→TEME 再左乘 TEME→ECF 会改变浮点运算顺序，混合星座第 596 分钟的 PDOP 差约 2.07e-9。最终实现复用同一时刻的地球定向和恒星时，按原顺序分别计算两套旋转，直接写入栈矩阵。
+
+本机耗时中位数（毫秒），降幅按 1 − 新版耗时 / 基线耗时计算
+
+    场景                    线程上限      基线        新版       耗时降幅
+    纯二体 241 点                 1      3.8664      3.6335       6.02%
+    纯二体 241 点                 4      2.6001      2.1718      16.47%
+    混合星座 241 点               1      4.7136      4.4415       5.77%
+    混合星座 241 点               4      2.5329      2.3728       6.32%
+    纯二体 1441 点                1     23.9333     21.9484       8.29%
+    纯二体 1441 点                4     13.1831     11.2639      14.56%
+    混合星座 1441 点              1     27.7979     24.1627      13.08%
+    混合星座 1441 点              4     15.7637     13.3491      15.32%
+    1° 椭圆及矩形各一次过境       1      0.9575      0.8972       6.30%
+
+Qt 6.11.1、MSVC x64 14.52、Ryzen 5 5600H。纯二体 24 星用零地球定向修正，混合 25 星和过境场景加载公报及星历。PDOP 步长 60 秒。每项用 7 对独立进程交替安排新旧顺序，每个进程先预热一次，再对 241 点、1441 点和过境分别计时 31、21、61 轮，取各进程中位数的中位数。初测受处理器调度影响较大，正式对照固定进程亲和性掩码为 0x100（单线程）或 0x154（4 线程）。单次耗时仍有波动，结果只适用于本机 Debug 构建。
+
+验证目录下的 reduce-final-fixed.csv 和 reduce-final-long.csv 分别保存短场景和全天计时。reduce-comparison.log 保存逐点对比，reduce-abi-before.log 和 reduce-abi-after.log 保存库的 SHA-256 和导出数量。上述日志均在 Src/build/Desktop_Qt_6_11_1_MSVC2022_64bit_Debug 下。

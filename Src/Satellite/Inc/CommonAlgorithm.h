@@ -27,24 +27,6 @@ typedef struct
 ////////////天文学基础///////////
 
 
-/**
- * @brief 极移矩阵
- * @param dX [rad]
- * @param dY [rad]
- * @return 极移矩阵
- */
-void PoleMatrix(const double& dX, const double& dY, double dTemp[3][3]);
-
-struct EarthOrientation
-{
-    double mjdUT1;
-    double poleX;
-    double poleY;
-};
-
-// One IERS query supplies UT1 (MJD) and polar motion (radians), with zero
-// corrections when no record covers the UTC date.
-EarthOrientation GetEarthOrientation(double mjdUTC);
 ////////////天文学基础 end///////////
 
 ////////////轨道处理////////////////
