@@ -1,11 +1,17 @@
+#include <mutex>
 #include <Satellite/IRESInfo.h>
 #include <Satellite/JPLEphemeris.h>
 #include <SatelliteToolKit/SatelliteToolKit.h>
 
 using namespace Aerospace;
 
+namespace {
+std::mutex toolkitInitMutex;
+}
+
 bool InitSatelliteToolKit(const std::string& sPath,std::string& sErrorInfo)
 {
+    std::lock_guard<std::mutex> lock(toolkitInitMutex);
     /// 初始化地球极移数据
     CIRESInfo* pIERS = CIRESInfo::GetInstance();
 
@@ -48,10 +54,6 @@ bool InitSatelliteToolKit(const std::string& sPath,std::string& sErrorInfo)
 
 void CloseSatelliteToolKit()
 {
-    /// 初始化JPL星历数据
-    CJPLEphemeris* pJPL = CJPLEphemeris::GetInstance();
-    if(pJPL->IsInit())
-    {
-        CJPLEphemeris::Realse();
-    }
+    std::lock_guard<std::mutex> lock(toolkitInitMutex);
+    CJPLEphemeris::Realse();
 }

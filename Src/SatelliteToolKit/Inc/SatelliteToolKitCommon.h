@@ -2,19 +2,21 @@
 #define SATELLITETOOLKITCOMMON_H
 #include <vector>
 #include <Math/VecMat.h>
+#include <Math/YPRAngle.h>
 #include <SatelliteToolKit/SatelliteToolKit_TypeDef.h>
-
-/**
- * @brief 时间和角度
- */
-struct TimeElev
-{
-    double dElev;
-    double dMJDTime;
-};
 
 using namespace std;
 using namespace Math;
+namespace SatelliteToolKitDetail {
+struct StationFrame { Pos position; double globalToLocal[3][3]; };
+bool PrepareStation(const Pos& geoRadians, StationFrame& out);
+bool PrepareStation(const Pos& geoRadians, const Pos& positionEcf, StationFrame& out);
+// offset is target minus station in ECF, without normalization.
+double StationElevation(const StationFrame& station, const Pos& targetEcf, Pos* offset = nullptr);
+double SolarElevation(double mjd, const StationFrame& station);
+Math::YPRROTATE RotationOrder(RotateType rotation);
+bool GroundIntersection(const CVector& position, const CVector& direction, Pos& result);
+}
 
 
 /**
@@ -28,11 +30,18 @@ using namespace Math;
 bool JudgeTimeValid(const BJTime &stStartTime, const BJTime &stEndTime,
                     double& dMJDStart, double& dMJDEnd);
 
-/**
- * @brief 判断数据的趋势
- * @return
- */
-int  JudgeDataTrend(const vector<TimeElev>& vElev, float dMin);
+// One validity rule and construction path for the satellite body axes.
+bool SatelliteBodyFrame(const CVector& state, CMatrix& frame, double* speed = nullptr);
+bool SatelliteBodyFrame(const PV& state, CMatrix& frame);
+
+// Shared single-time evaluations; margin is a search aid, visible is authoritative.
+bool EvaluateSatelliteVisibility(const PV& eye, const PV& target, double angle,
+                                bool& visible, double& margin);
+bool EvaluateGroundVisibility(const PV& state, const Pos& ground, const Pos& attitude,
+                             double horizontal, double vertical, RotateType rotation,
+                             ShapeType shape, bool& visible, double& margin);
+double FieldOfViewMargin(double horizontal, double vertical, double angle,
+                         const CVector& direction, ShapeType shape);
 
 /**
  * @brief 判断点是否与载荷相交

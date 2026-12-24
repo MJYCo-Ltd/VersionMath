@@ -125,11 +125,12 @@ void Globel2Local(double dLon, double dLat, double dX, double dY, double dZ,
 /// 根据给定的地理坐标，俯仰、方位、距离，计算所求点的地理坐标
 int GisMath::GeoCalEndGeo(double dLon, double dLat, double dHeight, double dAzim, double dElev, double dDist, double &dLon2, double &dLat2, double &dHeight2)
 {
+    const auto& ellipsoid = CurrentEllipsoid();
     /// 用于存放世界坐标
     double dTemp[3];
 
     /// 根据地理坐标计算世界坐标
-    LBH2XYZ(dLon,dLat,dHeight,dTemp[0],dTemp[1],dTemp[2]);
+    GisLBH2XYZ(ellipsoid,dLon,dLat,dHeight,dTemp[0],dTemp[1],dTemp[2]);
 
     /// 计算方位、俯仰、距离对应的数据
     Local2Globel(dLon,dLat,dAzim,dElev,dDist,dLon2,dLat2,dHeight2);
@@ -140,7 +141,7 @@ int GisMath::GeoCalEndGeo(double dLon, double dLat, double dHeight, double dAzim
     dTemp[2] += dHeight2;
 
     /// 将世界坐标转换成 地理坐标
-    XYZ2LBH(dTemp[0],dTemp[1],dTemp[2],dLon2,dLat2,dHeight2);
+    GisXYZ2LBH(ellipsoid,dTemp[0],dTemp[1],dTemp[2],dLon2,dLat2,dHeight2);
 
     return(0);
 }
@@ -151,11 +152,12 @@ int GisMath::GeoCalEndGeo(double dLon, double dLat, double dHeight,
                           double dX, double dY, double dZ,
                           double &dLon2, double &dLat2, double &dHeight2)
 {
+    const auto& ellipsoid = CurrentEllipsoid();
     /// 用于存放世界坐标
     double dTemp[3];
 
     /// 根据地理坐标计算世界坐标
-    if (!LBH2XYZ(dLon,dLat,dHeight,dTemp[0],dTemp[1],dTemp[2]))
+    if (!GisLBH2XYZ(ellipsoid,dLon,dLat,dHeight,dTemp[0],dTemp[1],dTemp[2]))
         return -1;
 
 
@@ -172,12 +174,13 @@ int GisMath::GeoCalEndGeo(double dLon, double dLat, double dHeight,
     dTemp[2] += offset(2);
 
     /// 将世界坐标转换成 地理坐标
-    return XYZ2LBH(dTemp[0],dTemp[1],dTemp[2],dLon2,dLat2,dHeight2) ? 0 : -1;
+    return GisXYZ2LBH(ellipsoid,dTemp[0],dTemp[1],dTemp[2],dLon2,dLat2,dHeight2) ? 0 : -1;
 }
 
 /// 根据给定的世界坐标，俯仰、方位、距离，计算所求点的世界坐标
 int GisMath::XYZCalEndXYZ(double dX, double dY, double dZ, double dAzim, double dElev, double dDist, double &dX2, double &dY2, double &dZ2)
 {
+    const auto& ellipsoid = CurrentEllipsoid();
     /// 用于存放世界坐标
     double dTemp[3],dLon,dLat,dHeight;
 
@@ -187,7 +190,7 @@ int GisMath::XYZCalEndXYZ(double dX, double dY, double dZ, double dAzim, double 
     dTemp[2] = dZ;
 
     /// 计算经纬高
-    XYZ2LBH(dTemp[0],dTemp[1],dTemp[2],dLon,dLat,dHeight);
+    GisXYZ2LBH(ellipsoid,dTemp[0],dTemp[1],dTemp[2],dLon,dLat,dHeight);
 
     /// 计算方位、俯仰、距离对应的数据
     Local2Globel(dLon,dLat,dAzim,dElev,dDist,dX,dY,dZ);
@@ -203,11 +206,12 @@ int GisMath::XYZCalEndXYZ(double dX, double dY, double dZ, double dAzim, double 
 /// 根据两个地理坐标计算第二个相对于第一个的方位角、俯仰角
 int GisMath::CalAzElGeo(double dLon1, double dLat1, double dHeight1, double dLon2, double dLat2, double dHeight2, double &dAzim, double &dElev, double &dDist)
 {
+    const auto& ellipsoid = CurrentEllipsoid();
     double dTemp1[3],dTemp2[3],dx,dy,dz;
 
     /// 根据地理坐标计算世界坐标
-    LBH2XYZ(dLon1,dLat1,dHeight1,dTemp1[0],dTemp1[1],dTemp1[2]);
-    LBH2XYZ(dLon2,dLat2,dHeight2,dTemp2[0],dTemp2[1],dTemp2[2]);
+    GisLBH2XYZ(ellipsoid,dLon1,dLat1,dHeight1,dTemp1[0],dTemp1[1],dTemp1[2]);
+    GisLBH2XYZ(ellipsoid,dLon2,dLat2,dHeight2,dTemp2[0],dTemp2[1],dTemp2[2]);
 
     /// 计算在 世界坐标系下 的相对坐标
     dx = dTemp2[0] - dTemp1[0];
@@ -225,11 +229,12 @@ int GisMath::CalAzElGeo(double dLon1, double dLat1, double dHeight1,
                         double dAzim, double dElev, double dRoll,
                         double &dX, double &dY, double &dZ)
 {
+    const auto& ellipsoid = CurrentEllipsoid();
     double dTemp1[3],dTemp2[3],dx,dy,dz;
 
     /// 根据地理坐标计算世界坐标
-    if (!LBH2XYZ(dLon1,dLat1,dHeight1,dTemp1[0],dTemp1[1],dTemp1[2]) ||
-        !LBH2XYZ(dLon2,dLat2,dHeight2,dTemp2[0],dTemp2[1],dTemp2[2]))
+    if (!GisLBH2XYZ(ellipsoid,dLon1,dLat1,dHeight1,dTemp1[0],dTemp1[1],dTemp1[2]) ||
+        !GisLBH2XYZ(ellipsoid,dLon2,dLat2,dHeight2,dTemp2[0],dTemp2[1],dTemp2[2]))
         return -1;
 
     /// 计算在 世界坐标系下 的相对坐标
@@ -258,6 +263,7 @@ int GisMath::CalAzElGeo(double dLon1, double dLat1, double dHeight1,
 /// 根据两个世界坐标计算第二个相对于第一个的方位角、俯仰角
 int GisMath::CalAzElXYZ(double dX1, double dY1, double dZ1, double dX2, double dY2, double dZ2, double &dAzim, double &dElev, double &dDist)
 {
+    const auto& ellipsoid = CurrentEllipsoid();
     double dTemp[3],dLon,dLat,dHeight,dx,dy;
 
     /// 赋值
@@ -266,7 +272,7 @@ int GisMath::CalAzElXYZ(double dX1, double dY1, double dZ1, double dX2, double d
     dTemp[2] = dZ1;
 
     /// 根据地理坐标计算世界坐标
-    XYZ2LBH(dTemp[0],dTemp[1],dTemp[2],dLon,dLat,dHeight);
+    GisXYZ2LBH(ellipsoid,dTemp[0],dTemp[1],dTemp[2],dLon,dLat,dHeight);
 
     /// 计算在 世界坐标系下 的相对坐标
     dx = dX2 - dX1;

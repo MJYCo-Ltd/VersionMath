@@ -3,12 +3,11 @@
 #include "GisMath_Common.h"
 
 /// 经纬度和xyz的转换
-bool GisMath::LBH2XYZ(double dL, double dB, double dH, double &dX, double &dY, double &dZ)
+bool GisLBH2XYZ(const geod_geodesic& ellipsoid, double dL, double dB, double dH, double &dX, double &dY, double &dZ)
 {
     double dTemp[3];
-    CheckInit();
 
-    if(0 == iauGd2gce(PJ_GEOD.a,PJ_GEOD.f,dL,dB,dH,dTemp))
+    if(0 == iauGd2gce(ellipsoid.a,ellipsoid.f,dL,dB,dH,dTemp))
     {
         dX = dTemp[0];
         dY = dTemp[1];
@@ -22,18 +21,27 @@ bool GisMath::LBH2XYZ(double dL, double dB, double dH, double &dX, double &dY, d
 }
 
 /// 经纬度和xyz的转换
-bool GisMath::XYZ2LBH(double dX, double dY, double dZ, double &dL, double &dB, double &dH)
+bool GisXYZ2LBH(const geod_geodesic& ellipsoid, double dX, double dY, double dZ, double &dL, double &dB, double &dH)
 {
     double dTemp[3];
-    CheckInit();
     dTemp[0] = dX;
     dTemp[1] = dY;
     dTemp[2] = dZ;
 
-    return(0 == iauGc2gde(PJ_GEOD.a,PJ_GEOD.f,dTemp,&dL,&dB,&dH));
+    return(0 == iauGc2gde(ellipsoid.a,ellipsoid.f,dTemp,&dL,&dB,&dH));
 }
 
 /// 经纬度和xyz的转换
+bool GisMath::LBH2XYZ(double lon, double lat, double height, double& x, double& y, double& z)
+{
+    return GisLBH2XYZ(CurrentEllipsoid(), lon, lat, height, x, y, z);
+}
+
+bool GisMath::XYZ2LBH(double x, double y, double z, double& lon, double& lat, double& height)
+{
+    return GisXYZ2LBH(CurrentEllipsoid(), x, y, z, lon, lat, height);
+}
+
 bool GisMath::LBH2XYZ(const Math::CVector &vGeo, Math::CVector &v3D)
 {
 
@@ -45,9 +53,10 @@ bool GisMath::LBH2XYZ(const Math::CVector &vGeo, Math::CVector &v3D)
         return(false);
     }
 
+    const auto& ellipsoid = CurrentEllipsoid();
     for(int i=0; i<nGeo; i+=3)
     {
-        if(!LBH2XYZ(vGeo(i),vGeo(i+1),vGeo(i+2),v3D(i),v3D(i+1),v3D(i+2)))
+        if(!GisLBH2XYZ(ellipsoid,vGeo(i),vGeo(i+1),vGeo(i+2),v3D(i),v3D(i+1),v3D(i+2)))
         {
             return(false);
         }
@@ -67,9 +76,10 @@ bool GisMath::XYZ2LBH(const Math::CVector &v3D, Math::CVector &vGeo)
         return(false);
     }
 
+    const auto& ellipsoid = CurrentEllipsoid();
     for(int i=0; i<n3D; i+=3)
     {
-        if(!XYZ2LBH(v3D(i),v3D(i+1),v3D(i+2),vGeo(i),vGeo(i+1),vGeo(i+2)))
+        if(!GisXYZ2LBH(ellipsoid,v3D(i),v3D(i+1),v3D(i+2),vGeo(i),vGeo(i+1),vGeo(i+2)))
         {
             return(false);
         }
@@ -80,14 +90,14 @@ bool GisMath::XYZ2LBH(const Math::CVector &v3D, Math::CVector &vGeo)
 /// 贝塞尔大地主题解算 正解
 int  GisMath::CalBaiser(double dLon, double dLat, double dAzim, double dDist, double &dLon2, double &dLat2)
 {
-    CheckInit();
 
+    const auto& ellipsoid = CurrentEllipsoid();
     /// 弧度转成度
     dLon *= DR2D;
     dLat *= DR2D;
     dAzim *= DR2D;
 
-    geod_direct(&PJ_GEOD,dLat,dLon,dAzim,dDist,&dLat2,&dLon2,0);
+    geod_direct(&ellipsoid,dLat,dLon,dAzim,dDist,&dLat2,&dLon2,0);
 
 
     /// 度转成弧度
@@ -100,14 +110,14 @@ int  GisMath::CalBaiser(double dLon, double dLat, double dAzim, double dDist, do
 /// 贝塞尔大地主题解算 反解
 int GisMath::CalBaiserF(double dLon1, double dLat1, double dLon2, double dLat2, double &dAzim1, double &dAzim2, double &dDist)
 {
-    CheckInit();
 
+    const auto& ellipsoid = CurrentEllipsoid();
     dLon1 *= DR2D;
     dLat1 *= DR2D;
     dLon2 *= DR2D;
     dLat2 *= DR2D;
 
-    geod_inverse(&PJ_GEOD,dLat1,dLon1,dLat2,dLon2,&dDist,&dAzim1,&dAzim2);
+    geod_inverse(&ellipsoid,dLat1,dLon1,dLat2,dLon2,&dDist,&dAzim1,&dAzim2);
 
     dAzim1 = iauAnp(dAzim1*DD2R);
     dAzim2 = iauAnp(dAzim2*DD2R);
@@ -135,7 +145,7 @@ double GisMath::CalArcLen(double dLon1, double dLat1, double dLon2, double dLat2
 /// 计算多边形围成的面积
 double GisMath::CalclutaGeoArea(const Math::CVector &vGeoIn, GisMath::AREA_TYPE type)
 {
-    CheckInit();
+    const auto& ellipsoid = CurrentEllipsoid();
     /// 不足以构成多边形
     int n_xy = vGeoIn.Size()/2;
     if(n_xy < 3)
@@ -154,7 +164,7 @@ double GisMath::CalclutaGeoArea(const Math::CVector &vGeoIn, GisMath::AREA_TYPE 
     }
 
     /// 计算多边形面积
-    geod_polygonarea(&PJ_GEOD,dLat,dLon,n_xy,&dArea,&dLength);
+    geod_polygonarea(&ellipsoid,dLat,dLon,n_xy,&dArea,&dLength);
 
     /// 释放空间
     delete []dLon;

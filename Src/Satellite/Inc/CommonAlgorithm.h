@@ -64,6 +64,10 @@ double KeplerFunc2(double ksi,double eta,double lamda);
 void EllipticPlaneState(double a, double e, double factor, double sqrtGM_A,
                        double eccentricAnomaly, Math::CVector& state);
 
+// Rotate a six-component orbital-plane state to the inertial frame in place.
+void RotateOrbitalPlaneState(double inclination, double ascendingNode,
+                             double argumentPeriapsis, Math::CVector& state);
+
 /**
  * @brief 计算短周期项
  * @param MElem 平均根数

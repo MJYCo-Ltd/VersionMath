@@ -92,15 +92,7 @@ CVector CKepler::State(const double &dGM, const CVector &vKep, double dT)
     /// 计算偏近点角
     EllipticPlaneState(a,e,sqrt((1.0-e)*(1.0+e)),sqrt(dGM*a),EccAnom(M,e),state);
 
-    double dTempMat[3][3];
-    iauIr(dTempMat);
-    iauRz(-omega,dTempMat);
-    iauRx(-i,dTempMat);
-    iauRz(-Omega,dTempMat);
-    /// 轨道面到惯性系旋转矩阵
-    CMatrix  PQW(dTempMat,3,3);
-
-    PQW.Translate(state,state);
+    RotateOrbitalPlaneState(i,Omega,omega,state);
     return state;
 }
 

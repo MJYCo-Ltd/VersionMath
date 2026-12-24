@@ -61,6 +61,17 @@ void EllipticPlaneState(double a, double e, double factor, double sqrtGM_A,
     state(4) = velocity*factor*cosE;
 }
 
+void RotateOrbitalPlaneState(double inclination, double ascendingNode,
+                             double argumentPeriapsis, CVector& state)
+{
+    double rotation[3][3];
+    iauIr(rotation);
+    iauRz(-argumentPeriapsis,rotation);
+    iauRx(-inclination,rotation);
+    iauRz(-ascendingNode,rotation);
+    CMatrix(rotation,3,3).Translate(state,state);
+}
+
 /// 解开普勒方程
 double KeplerFunc2(double ksi,double eta,double lamda)
 {

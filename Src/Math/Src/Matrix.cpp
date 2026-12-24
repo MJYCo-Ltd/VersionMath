@@ -9,6 +9,28 @@
 #include "../Inc/VectorMatrix3.h"
 using namespace std;
 using namespace Math;
+namespace {
+double** AllocateMatrixRows(unsigned int rows, unsigned int cols)
+{
+    auto* pool = CMemPool::GetInstance();
+    double** data = pool->Create<double*>(rows);
+    if (!data)
+        return nullptr;
+    for (unsigned int i = 0; i < rows; ++i)
+    {
+        data[i] = pool->Create<double>(cols);
+        if (!data[i])
+        {
+            for (unsigned int j = 0; j < i; ++j)
+                pool->Remove(data[j]);
+            pool->Remove(data);
+            return nullptr;
+        }
+    }
+    return data;
+}
+}
+
 static double sBuffer[9]={1,0,0,0,1,0,0,0,1};
 const CMatrix CMatrix::IDENTITY_MAT(sBuffer,3,3);
 const CMatrix CMatrix::NULL_MATRIX;
@@ -31,10 +53,11 @@ CMatrix::CMatrix (unsigned int dim1, unsigned int dim2)
     }
 
     /// 开辟空间
-    m_ppdM = CMemPool::GetInstance()->Create<double*>(m_unRow);
-    for (unsigned int i=0; i<m_unRow; ++i)
+    m_ppdM = AllocateMatrixRows(m_unRow, m_unCol);
+    if (!m_ppdM)
     {
-        m_ppdM[i] = CMemPool::GetInstance()->Create<double>(m_unCol);
+        InitAttr();
+        return;
     }
 }
 
@@ -52,10 +75,11 @@ CMatrix::CMatrix (const CMatrix& rM)
     m_unRow = rM.m_unRow;
     m_unCol = rM.m_unCol;
     /// 开辟空间
-    m_ppdM = CMemPool::GetInstance()->Create<double*>(m_unRow);
-    for (i=0; i<m_unRow; ++i)
+    m_ppdM = AllocateMatrixRows(m_unRow, m_unCol);
+    if (!m_ppdM)
     {
-        m_ppdM[i] = CMemPool::GetInstance()->Create<double>(m_unCol);
+        InitAttr();
+        return;
     }
 
     j = sizeof(**m_ppdM)*m_unCol;
@@ -89,10 +113,11 @@ CMatrix::CMatrix (const double* p, unsigned int dim1, unsigned int dim2)
     m_unRow = dim1;
     m_unCol = dim2;
     /// 开辟空间
-    m_ppdM = CMemPool::GetInstance()->Create<double*>(m_unRow);
-    for (i=0; i<m_unRow; ++i)
+    m_ppdM = AllocateMatrixRows(m_unRow, m_unCol);
+    if (!m_ppdM)
     {
-        m_ppdM[i] = CMemPool::GetInstance()->Create<double>(m_unCol);
+        InitAttr();
+        return;
     }
     j = sizeof(**m_ppdM)*m_unCol;
     /// 初始化
@@ -116,10 +141,11 @@ CMatrix::CMatrix(const double p[3][3], unsigned int dim1, unsigned int dim2)
     m_unRow = dim1;
     m_unCol = dim2;
     /// 开辟空间
-    m_ppdM = CMemPool::GetInstance()->Create<double*>(m_unRow);
-    for (i=0; i<m_unRow; ++i)
+    m_ppdM = AllocateMatrixRows(m_unRow, m_unCol);
+    if (!m_ppdM)
     {
-        m_ppdM[i] = CMemPool::GetInstance()->Create<double>(m_unCol);
+        InitAttr();
+        return;
     }
     j = sizeof(**m_ppdM)*m_unCol;
     /// 初始化
@@ -154,11 +180,9 @@ CMatrix& CMatrix::Resize(unsigned int nRow, unsigned int nCol)
 
     unsigned int    i,j,i_max,j_max;
     /// 开辟一个新的空间
-    double **M_new = CMemPool::GetInstance()->Create<double*>(nRow);
-    for (i=0; i<nRow; ++i)
-    {
-        M_new[i] = CMemPool::GetInstance()->Create<double>(nCol);
-    }
+    double **M_new = AllocateMatrixRows(nRow, nCol);
+    if (!M_new)
+        return *this;
 
     /// 复制已有的数据，如果大于原来的数据则置零
     i_max = ((nRow<m_unRow)? nRow : m_unRow);

@@ -1,8 +1,13 @@
 #include <cmath>
+#include <algorithm>
 #include <iostream>
 #include <fstream>
 #include <iomanip>
 #include <string>
+#include <vector>
+#include <chrono>
+#include <cstdlib>
+#include <limits>
 
 #include <VersionMathCommon.h>
 #include <Math/Vector.h>
@@ -20,9 +25,64 @@
 
 using namespace std;
 int RunRegressionTests(const std::string& dataRoot);
+std::vector<Satellite_Element> CreatePdopMEOConstellation(const BJTime& epoch);
+
+static int RunPdopBenchmark(int argc, char *argv[])
+{
+    int repeats = 5;
+    int minutes = 240;
+    if(argc > 2) repeats = std::atoi(argv[2]);
+    if(argc > 3) minutes = std::atoi(argv[3]);
+    if(repeats < 1 || repeats > 100 || minutes < 1 || minutes > 1440)
+    {
+        std::cerr << "Usage: --benchmark [repeats 1..100] [minutes 1..1440]\n";
+        return 2;
+    }
+    const BJTime start(2024,1,1,12,0,0,0);
+    const Aerospace::CDate normalized(start.nYear,start.uMonth,start.uDay,
+                                      start.uHour,start.uMinute,start.uSecond,Aerospace::BJ);
+    const Aerospace::CDate finish(normalized.GetMJD()+minutes/1440.0,Aerospace::BJ);
+    int year,month,day,hour,minute; double second;
+    finish.GetDate(year,month,day,hour,minute,second);
+    const BJTime end(year,month,day,hour,minute,static_cast<unsigned int>(second),
+                     static_cast<unsigned int>((second-static_cast<int>(second))*1000));
+    const std::vector<Satellite_Element> sats=CreatePdopMEOConstellation(start);
+    const Pos station={-70.0,40.0,0.0};
+    const std::vector<double> warm=CalPDOP(sats,start,end,60,station);
+    const size_t expected=static_cast<size_t>(minutes+1);
+    if(warm.size()!=expected) { std::cerr << "FAIL: benchmark warmup sample count " << warm.size() << " expected " << expected << '\n'; return 1; }
+    for(size_t i=0;i<warm.size();++i)
+        if(!std::isfinite(warm[i]) || warm[i]<=0.0) { std::cerr << "FAIL: benchmark warmup invalid PDOP at sample " << i << '\n'; return 1; }
+    std::vector<double> durations;
+    double checksum=0.0;
+    for(int r=0;r<repeats;++r)
+    {
+        const std::chrono::steady_clock::time_point before=std::chrono::steady_clock::now();
+        const std::vector<double> values=CalPDOP(sats,start,end,60,station);
+        const std::chrono::steady_clock::time_point after=std::chrono::steady_clock::now();
+        if(values.size()!=expected) { std::cerr << "FAIL: benchmark sample count " << values.size() << " expected " << expected << '\n'; return 1; }
+        double sum=0.0;
+        for(size_t i=0;i<values.size();++i)
+        {
+            if(!std::isfinite(values[i]) || values[i]<=0.0 || std::fabs(values[i]-warm[i])>1e-9)
+            { std::cerr << "FAIL: benchmark invalid or inconsistent PDOP at sample " << i << '\n'; return 1; }
+            sum += values[i];
+        }
+        checksum=sum;
+        durations.push_back(std::chrono::duration<double,std::milli>(after-before).count());
+    }
+    std::sort(durations.begin(),durations.end());
+    const size_t middle=durations.size()/2;
+    const double median=durations.size()%2 ? durations[middle] : (durations[middle-1]+durations[middle])/2.0;
+    std::cout << std::setprecision(15) << "PDOP benchmark: sats=" << sats.size()
+              << " samples=" << expected << " repeats=" << repeats << " minutes=" << minutes
+              << " median_ms=" << median << " checksum=" << checksum << '\n';
+    return 0;
+}
 
 int main(int argc, char *argv[])
 {
+    if(argc >= 2 && string(argv[1]) == "--benchmark") return RunPdopBenchmark(argc,argv);
     if(argc >= 2 && string(argv[1]) == "--regression")
     {
         const string dataRoot = argc >= 3 ? argv[2] : string();

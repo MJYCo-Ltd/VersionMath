@@ -1,7 +1,6 @@
 ﻿#include <VersionMathCommon.h>
 #include <Satellite/J2.h>
 #include <Satellite/Kepler.h>
-#include <sofa.h>
 #include "CommonAlgorithm.h"
 
 using namespace Satellite;
@@ -43,14 +42,7 @@ const Math::CVector &CJ2::CalPV(double dT)
 
     double omega = m_dAP + m_dW*dT;
     double Omega = m_dRAAN + m_dOmega * dT;
-    double dTempMat[3][3];
-    iauIr(dTempMat);
-    iauRz(-omega,dTempMat);
-    iauRx(-m_dI,dTempMat);
-    iauRz(-Omega,dTempMat);
-    /// 轨道面到惯性系旋转矩阵
-    Math::CMatrix  PQW(dTempMat,3,3);
-    PQW.Translate(m_vPV,m_vPV);
+    RotateOrbitalPlaneState(m_dI,Omega,omega,m_vPV);
 
     return(m_vPV);
 }

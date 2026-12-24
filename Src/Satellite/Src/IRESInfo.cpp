@@ -2,8 +2,10 @@
 //
 //////////////////////////////////////////////////////////////////////
 #include <fstream>
-#include <cstring>
+#include <cstdio>
 #include <cmath>
+#include <mutex>
+#include <shared_mutex>
 using namespace std;
 #include <Satellite/IRESInfo.h>
 #include <Math/Intpol.h>
@@ -15,6 +17,16 @@ using namespace std;
 //////////////////////////////////////////////////////////////////////
 using namespace Aerospace;
 using namespace Numerical;
+
+namespace {
+std::shared_timed_mutex iersMutex;
+}
+
+bool CIRESInfo::IsInit()
+{
+    std::shared_lock<std::shared_timed_mutex> lock(iersMutex);
+    return m_bInit;
+}
 
 CIRESInfo* CIRESInfo::GetInstance()
 {
@@ -33,82 +45,47 @@ CIRESInfo::~CIRESInfo()
 
 bool CIRESInfo::Init(const string& strFileName)
 {
-    /// 判断文件是否为空
+    std::unique_lock<std::shared_timed_mutex> lock(iersMutex);
     if(strFileName.empty())
+        return false;
+    ifstream fileIn(strFileName.c_str());
+    if(!fileIn.is_open())
+        return false;
+
+    ClearData();
+    m_bInit = false;
+    string line;
+    while(std::getline(fileIn,line))
     {
-        return(false);
-    }
-    else
-    {
-        ifstream fileIn;
-        fileIn.open(strFileName.c_str());
-
-        /// 查看文件是否存在
-        if(!fileIn.is_open())
-        {
-            return(false);
-        }
-
-        char strBuffer[188];
-
-        /// 临时变量用于保存读取文件
+        if(line.size() < 187)
+            continue;
+        const char* strBuffer = line.c_str();
         double dMjd,dPx,dPy,dUt1_Utc;
-        int nReadSize=0;
+        if(sscanf(strBuffer+7,"%lf",&dMjd) != 1)
+            continue;
 
-        /// 清空数据
-        ClearData();
-        m_bInit = false;
-
-        while(!fileIn.eof())
+        // Bulletin B takes precedence; fall back to Bulletin A as a whole.
+        if(sscanf(strBuffer+134,"%10lf%10lf%11lf",&dPx,&dPy,&dUt1_Utc) != 3)
         {
-            fileIn.getline(strBuffer,188);
-
-            if(strlen(strBuffer) < 187)
-            {
+            int nReadSize = sscanf(strBuffer+18,"%9lf",&dPx);
+            nReadSize += sscanf(strBuffer+37,"%9lf",&dPy);
+            nReadSize += sscanf(strBuffer+58,"%9lf",&dUt1_Utc);
+            if(nReadSize != 3)
                 continue;
-            }
-
-            /// 根据 readme.finals2000A 文件 读取文件
-            nReadSize = sscanf(strBuffer+7,"%lf",&dMjd);
-            nReadSize = sscanf(strBuffer+134,"%10lf%10lf%11lf"
-                               ,&dPx,&dPy,&dUt1_Utc);
-            if(3 == nReadSize)
-            {
-                m_vMJD.push_back(dMjd);
-                m_vPx.push_back(dPx);
-                m_vPy.push_back(dPy);
-                m_vUt1_Utc.push_back(dUt1_Utc);
-                ++m_unCount;
-            }
-            else
-            {
-                nReadSize = 0;
-                nReadSize += sscanf(strBuffer+18,"%9lf",&dPx);
-                nReadSize += sscanf(strBuffer+37,"%9lf",&dPy);
-                nReadSize += sscanf(strBuffer+58,"%9lf",&dUt1_Utc);
-                if(3 == nReadSize)
-                {
-                    m_vMJD.push_back(dMjd);
-                    m_vPx.push_back(dPx);
-                    m_vPy.push_back(dPy);
-                    m_vUt1_Utc.push_back(dUt1_Utc);
-                    ++m_unCount;
-                }
-            }
         }
-
-        if(0 != m_unCount)
-        {
-            m_bInit = true;
-        }
-        /// 关闭文件
-        fileIn.close();
-        return(m_bInit);
+        m_vMJD.push_back(dMjd);
+        m_vPx.push_back(dPx);
+        m_vPy.push_back(dPy);
+        m_vUt1_Utc.push_back(dUt1_Utc);
+        ++m_unCount;
     }
+    m_bInit = m_unCount != 0;
+    return m_bInit;
 }
 
 bool CIRESInfo::GetBulletinB(double dMJD,BulletinB& bulletinB) const
 {
+    std::shared_lock<std::shared_timed_mutex> lock(iersMutex);
     bulletinB = BulletinB{};
     /// 如果数据为空 则返回 空值
     if(!std::isfinite(dMJD) || 0 == m_unCount || dMJD < m_vMJD[0] || dMJD > m_vMJD[m_unCount-1])

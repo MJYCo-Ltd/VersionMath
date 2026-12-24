@@ -1,4 +1,6 @@
 #include <string>
+#include <cmath>
+#include <mutex>
 using namespace std;
 #include <Math/VecMat.h>
 #include <Satellite/JPLEphemeris.h>
@@ -7,22 +9,39 @@ using namespace std;
 using namespace Aerospace;
 using namespace Math;
 
+namespace {
+std::mutex jplMutex;
+}
+
 CJPLEphemeris* CJPLEphemeris::m_pInstance = 0;
 
 CJPLEphemeris* CJPLEphemeris::GetInstance()
 {
-    if(0 == m_pInstance)
-    {
-        m_pInstance = new CJPLEphemeris;
-    }
-
-    return(m_pInstance);
+    static CJPLEphemeris instance;
+    return &instance;
 }
 
 void CJPLEphemeris::Realse()
 {
-    delete(m_pInstance);
-    m_pInstance=nullptr;
+    std::lock_guard<std::mutex> lock(jplMutex);
+    CJPLEphemeris* instance = GetInstance();
+    if(instance->m_pJplDate)
+        jpl_close_ephemeris(instance->m_pJplDate);
+    instance->m_pJplDate = nullptr;
+    instance->m_bInit = false;
+    instance->m_dAu = 0.;
+}
+
+bool CJPLEphemeris::IsInit() const
+{
+    std::lock_guard<std::mutex> lock(jplMutex);
+    return m_bInit;
+}
+
+double CJPLEphemeris::GetAu()
+{
+    std::lock_guard<std::mutex> lock(jplMutex);
+    return m_dAu;
 }
 
 CJPLEphemeris::CJPLEphemeris():m_pJplDate(0),m_bInit(false),m_dAu(0)
@@ -43,6 +62,8 @@ CJPLEphemeris::~CJPLEphemeris()
 
 bool CJPLEphemeris::Init(const string &sFileName)
 {
+    std::lock_guard<std::mutex> lock(jplMutex);
+    m_dAu = 0.;
     /// 如果数据不为空，则关闭星历表
     if(0 != m_pJplDate)
     {
@@ -81,6 +102,7 @@ CVector CJPLEphemeris::GetMoonPos(const double &dMjdTT) const
 CVector CJPLEphemeris::GetPos(const double &dMjdTT, const PLANET_TYPE& planet1
                                                           , const PLANET_TYPE &centerPlanet) const
 {
+    std::lock_guard<std::mutex> lock(jplMutex);
     CVector tmpVet;
 
     if(!m_bInit)
@@ -88,21 +110,29 @@ CVector CJPLEphemeris::GetPos(const double &dMjdTT, const PLANET_TYPE& planet1
         return tmpVet;
     }
 
-    tmpVet.Resize(3);
+    const double jd = dMjdTT + DJM0;
+    if(!std::isfinite(jd)
+        || jd < jpl_get_double(m_pJplDate,JPL_EPHEM_START_JD)
+        || jd > jpl_get_double(m_pJplDate,JPL_EPHEM_END_JD))
+    {
+        return tmpVet;
+    }
+
     if(planet1 == centerPlanet)
     {
-        return(tmpVet);
+        return CVector(0.,0.,0.);
     }
 
     double tmpRRD[6];
     /// 最后一个 如果为 0 则只计算位置； 非0 则计算速度
-    int nError = jpl_pleph(m_pJplDate,dMjdTT+DJM0,planet1,centerPlanet,tmpRRD,0);
+    int nError = jpl_pleph(m_pJplDate,jd,planet1,centerPlanet,tmpRRD,0);
     if(0 != nError)
     {
         return (tmpVet);
     }
 
     /// 转换成标准单位
+    tmpVet.Resize(3);
     tmpVet(0) = tmpRRD[0]*m_dAu;
     tmpVet(1) = tmpRRD[1]*m_dAu;
     tmpVet(2) = tmpRRD[2]*m_dAu;

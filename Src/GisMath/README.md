@@ -24,13 +24,15 @@
 
 | 文件 | 职责和调用关系 |
 | --- | --- |
-| [GisMath_Common.cpp](Src/GisMath_Common.cpp) 和 [私有头文件](Inc/GisMath_Common.h) | `InitGis` 选择椭球，`CheckInit` 在首次使用时补上默认值。射线求交在这里解二次方程。 |
+| [GisMath_Common.cpp](Src/GisMath_Common.cpp) 和 [私有头文件](Inc/GisMath_Common.h) | `InitGis` 选择椭球，`CurrentEllipsoid` 提供只读参数。射线求交在这里解二次方程。 |
 | [GisMath_Geographic.cpp](Src/GisMath_Geographic.cpp) | 经纬高与 XYZ 转换调用 [Math](../Math/README.md) 提供的 SOFA 函数。批量接口逐点复用标量实现。测地线和多边形面积调用随库编译的 [GeographicLib C](Src/geodesic.c)。 |
 | [GisMath_Transform.cpp](Src/GisMath_Transform.cpp) | 构造站心坐标系，组合局部姿态、偏移和视线运算。使用 Math 的矩阵、向量、极坐标和方位仰角函数。 |
 
 ### 椭球参数从哪里来
 
-`InitGis` 将半长轴 `a` 和扁率 `f` 传入 `geod_init`，保存在进程共享的 `PJ_GEOD` 中。`iauGd2gce` 和 `iauGc2gde` 读取同一组 `a、f`，地球求交读取 `a、b`，测地线和面积直接使用整个对象。调用方应在并行计算开始前选好椭球，并协调运行中的切换。
+首次使用时，模块用 `geod_init` 一次构造五个只读椭球，默认选用 WGS84。`InitGis` 原子切换进程共享的当前椭球。`iauGd2gce` 和 `iauGc2gde` 读取同一组 `a、f`，地球求交读取 `a、b`，测地线和面积直接使用整个对象。
+
+一次批量经纬高转换只读取一次当前椭球，切换不会使同一批点混用两套参数。不同调用之间仍可能切换。跨多个接口的任务若要求使用同一基准，应先选好椭球，在任务结束后再切换。不同线程不能独立指定各自的进程默认值。
 
 | 枚举 | 参数来源 |
 | --- | --- |

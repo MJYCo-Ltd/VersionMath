@@ -3,8 +3,7 @@
 /*****************************************
   作用：本文件负责读取finals2000A.data文件，
        并解析文件内容
-  注意：此类是非线程安全的，在多线程中使用需要对变量
-       进行加锁保护，否则运算结果不能保证
+  注意：初始化独占数据，查询共享读锁，允许并发读取。
   结构：采用单例设计模式进行设计
 数据获取：finals2000A.data 下载地址 www.iers.org
         如地址不可达则直接搜索 IERS 进行数据下载。
@@ -32,7 +31,7 @@ public:
     /// 通过文件初始化
     bool Init(const string& strFileName);
     /// 判断是否初始化
-    bool IsInit(){return m_bInit;}
+    bool IsInit();
 
     /// 根据简约儒略日获取布告B中的数据
     bool GetBulletinB(double dMJD, BulletinB &bulletinB) const;

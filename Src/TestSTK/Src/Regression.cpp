@@ -4,6 +4,9 @@
 #include <limits>
 #include <string>
 #include <vector>
+#include <thread>
+#include <atomic>
+#include <cstdlib>
 
 #include <VersionMathCommon.h>
 #include <Math/Quaternion.h>
@@ -12,6 +15,7 @@
 #include <Math/EulerAngle.h>
 #include <Math/Intpol.h>
 #include <Math/MathCommonAlgorithm.h>
+#include <Math/MemPool.h>
 #include <GisMath/GisMath.h>
 #include <Satellite/Atmosphere.h>
 #include <Satellite/CoorSys.h>
@@ -24,6 +28,8 @@
 #include <Satellite/J2.h>
 #include <SatelliteToolKit/SatelliteToolKit.h>
 #include <Math/Sofa/sofa.h>
+
+std::vector<Satellite_Element> CreatePdopMEOConstellation(const BJTime& epoch);
 
 namespace {
 bool Check(bool condition, const char *name)
@@ -57,6 +63,37 @@ bool CheckMatrix(const Math::CMatrix& actual,const Math::CMatrix& expected,const
 bool EmptySamples(const SatellitePos& samples)
 {
     return samples.vJ2000.empty() && samples.vECF.empty() && samples.vLLA.empty() && samples.vTimes.empty();
+}
+
+double BeijingMjd(const BJTime& time)
+{
+    return Aerospace::CDate(time.nYear,time.uMonth,time.uDay,time.uHour,time.uMinute,
+                            time.uSecond+time.uMSecond/1000.0,Aerospace::BJ).GetMJD();
+}
+
+BJTime BeijingCalendar(double utcMjd)
+{
+    Aerospace::CDate date(utcMjd,Aerospace::BJ);
+    int year,month,day,hour,minute;
+    double second;
+    date.GetDate(year,month,day,hour,minute,second);
+    const int milliseconds=static_cast<int>(std::llround(second*1000.0));
+    return BJTime(year,month,day,hour,minute,milliseconds/1000,milliseconds%1000);
+}
+
+bool CheckPeriod(const Period& period,double base,double start,double end,const char *name)
+{
+    bool ok=CheckNear((BeijingMjd(period.stStart)-base)*86400.0,start,0.003,name);
+    ok &= CheckNear((BeijingMjd(period.stEnd)-base)*86400.0,end,0.003,name);
+    ok &= CheckNear(period.dDurationTime,end-start,0.003,name);
+    return ok;
+}
+
+bool CheckSinglePeriod(const std::vector<Period>& periods,double base,double start,double end,const char *name)
+{
+    bool ok=Check(periods.size()==1,name);
+    if(periods.size()==1) ok &= CheckPeriod(periods[0],base,start,end,name);
+    return ok;
 }
 
 bool MathRegression()
@@ -200,6 +237,30 @@ bool MathRegression()
     mixedDimensions[2].Resize(1);
     ok &= Check(Numerical::Intpol::ItCubicSpline(splineX,mixedDimensions,1.5).IsEmpty(),
                 "Math vector cubic spline mismatched component dimensions");
+    std::atomic<bool> poolOk(true);
+    std::vector<std::thread> poolWorkers;
+    for(int worker=0;worker<8;++worker)
+        poolWorkers.push_back(std::thread([&,worker]() {
+            for(int pass=0;pass<100;++pass)
+            {
+                Math::CVector values(32);
+                for(int i=0;i<32;++i) values(i)=worker*1000+pass*32+i;
+                for(int i=0;i<32;++i)
+                    if(values(i)!=worker*1000+pass*32+i) poolOk.store(false);
+            }
+        }));
+    for(size_t worker=0;worker<poolWorkers.size();++worker) poolWorkers[worker].join();
+    ok &= Check(poolOk.load(),"Math memory pool concurrent allocate write and release");
+    {
+        Math::CVector held(4);
+        held(0)=17.0; held(1)=23.0; held(2)=31.0; held(3)=47.0;
+        CMemPool::GetInstance()->Release();
+        ok &= Check(held(0)==17.0 && held(1)==23.0 && held(2)==31.0 && held(3)==47.0,
+                    "Math memory pool release defers while allocation remains active");
+        Math::CVector afterRelease(1);
+        afterRelease(0)=59.0;
+        ok &= Check(afterRelease(0)==59.0,"Math memory pool allocation recovers after deferred release");
+    }
     return ok;
 }
 
@@ -254,6 +315,32 @@ bool GisRegression()
         ok &= CheckNear(lon2,lon+0.01,1e-10,"GIS geodesic longitude round trip");
         ok &= CheckNear(lat2,lat-0.005,1e-10,"GIS geodesic latitude round trip");
     }
+    GisMath::InitGis(GisMath::WGS_84);
+    const double equatorAxes[]={6378137.0,6378137.0,6378135.0,6378245.0,6378137.0};
+    std::atomic<bool> gisBatchOk(true);
+    std::vector<std::thread> gisWorkers;
+    for(int worker=0;worker<5;++worker)
+        gisWorkers.push_back(std::thread([&,worker]() {
+            Math::CVector input(60),output(60);
+            for(int i=0;i<20;++i) { input(i*3)=0; input(i*3+1)=0; input(i*3+2)=0; }
+            for(int iteration=0;iteration<100;++iteration)
+            {
+                GisMath::InitGis(types[(worker+iteration)%5]);
+                if(!GisMath::LBH2XYZ(input,output)) { gisBatchOk.store(false); continue; }
+                bool matchesOneEllipsoid=false;
+                for(int ellipsoid=0;ellipsoid<5;++ellipsoid)
+                {
+                    bool allMatch=true;
+                    for(int point=0;point<20;++point)
+                        allMatch &= std::fabs(output(point*3)-equatorAxes[ellipsoid])<0.02 &&
+                                    std::fabs(output(point*3+1))<1e-6 && std::fabs(output(point*3+2))<1e-6;
+                    matchesOneEllipsoid |= allMatch;
+                }
+                if(!matchesOneEllipsoid) gisBatchOk.store(false);
+            }
+        }));
+    for(size_t worker=0;worker<gisWorkers.size();++worker) gisWorkers[worker].join();
+    ok &= Check(gisBatchOk.load(),"GIS concurrent ellipsoid switches keep each batch on one ellipsoid");
     GisMath::InitGis(GisMath::WGS_84);
     ok &= Check(GisMath::LBH2XYZ(0,0,0,x,y,z),"GIS restores WGS84 after ellipsoid loop");
     ok &= CheckNear(x,6378137.0,1e-6,"GIS restored WGS84 semi-major axis");
@@ -422,6 +509,26 @@ bool SatelliteRegression()
     const double deepEarlierRef[]={-29020025.87128,13819844.19063,-5713336.79183,-1768.068390,-3235.371192,-395.206135};
     checkPv(pvNearLater,nearLaterRef,"Satellite near-earth offset reference");
     checkPv(pvDeepEarlier,deepEarlierRef,"Satellite deep-space offset reference");
+    const double deepTimes[]={deep.GetTLEEpoch()-200000.0/86400.0,deep.GetTLEEpoch()+311040.0/86400.0,
+                              deep.GetTLEEpoch()+777600.0/86400.0,deep.GetTLEEpoch()-1036800.0/86400.0};
+    Math::CVector deepExpected[4],deepConcurrent[4];
+    for(int i=0;i<4;++i) deepExpected[i]=deep.CalPV(deepTimes[i]);
+    std::vector<std::thread> deepWorkers;
+    std::atomic<bool> deepGo(false);
+    for(int i=0;i<4;++i)
+        deepWorkers.push_back(std::thread([&,i]() {
+            while(!deepGo.load()) std::this_thread::yield();
+            deepConcurrent[i]=deep.CalPV(deepTimes[i]);
+        }));
+    deepGo.store(true);
+    for(size_t i=0;i<deepWorkers.size();++i) deepWorkers[i].join();
+    for(int i=0;i<4;++i)
+    {
+        ok &= Check(deepConcurrent[i].Size()==6,"Satellite shared deep-space SGP4 concurrent result shape");
+        if(deepConcurrent[i].Size()==6 && deepExpected[i].Size()==6)
+            for(int j=0;j<6;++j) ok &= CheckNear(deepConcurrent[i](j),deepExpected[i](j),1e-8,
+                                                "Satellite shared deep-space SGP4 concurrent time isolation");
+    }
     ok &= Check(!near.SetTLE("invalid", "invalid") && !bool(near), "Satellite rejects invalid TLE");
     ok &= Check(near.SetTLE(near1,near2) && bool(near) && near.CalPV(near.GetTLEEpoch()).Size()==6,
                 "Satellite restores valid TLE after rejection");
@@ -536,15 +643,211 @@ bool SatelliteRegression()
     ok &= Check(IsVisible(observer,visibleTarget,5*DD2R) && !IsVisible(observer,blockedTarget,45*DD2R),
                 "Satellite IsVisible unobstructed and Earth-blocked cases");
 
+    const Pos equatorialStation={0,0,0};
+    PV angleSatA{},angleSatB{},belowHorizon{};
+    angleSatA.stP={7000000,0,0}; angleSatA.stV={0,7500,0};
+    angleSatB.stP={7000000,100000,0}; angleSatB.stV={0,7500,0};
+    belowHorizon.stP={-7000000,0,0}; belowHorizon.stV={0,7500,0};
+    const std::vector<double> satAngles=Cal2SatGroundAngle(std::vector<PV>{angleSatA,angleSatA},
+        std::vector<PV>{angleSatB,belowHorizon},equatorialStation);
+    const double expectedSatAngle=std::atan2(100000.0,7000000.0-6378137.0);
+    ok &= Check(satAngles.size()==2 && satAngles[1]==-1,
+                "Satellite ground-angle pair distinguishes visible off-axis and below-horizon geometry");
+    if(satAngles.size()==2)
+        ok &= CheckNear(satAngles[0],expectedSatAngle,1e-10,"Satellite ground angle matches independent radial geometry");
+    const Pos nearbyGround={10*DD2R,0,0};
+    const std::vector<double> groundAngles=CalSat2GroundAngle(std::vector<PV>{angleSatA,belowHorizon},
+                                                               equatorialStation,nearbyGround);
+    const double expectedGroundAngle=std::atan2(6378137.0*std::sin(10*DD2R),
+                                                 7000000.0-6378137.0*std::cos(10*DD2R));
+    ok &= Check(groundAngles.size()==2 && groundAngles[1]==-1,
+                "Satellite-to-ground angle distinguishes two visible stations and horizon failure");
+    if(groundAngles.size()==2)
+        ok &= CheckNear(groundAngles[0],expectedGroundAngle,1e-10,
+                        "Satellite-to-ground angle matches independent radial geometry");
+    double groundX=0,groundY=0,groundZ=0;
+    GisMath::LBH2XYZ(3*DD2R,2*DD2R,0,groundX,groundY,groundZ);
+    const Pos offAxisGround={groundX,groundY,groundZ};
+    const RotateType rotationTypes[]={Rota_PRY,Rota_PYR,Rota_RYP,Rota_RPY,Rota_YPR,Rota_YRP};
+    const RotateType rotationAliases[]={Rota_YXZ,Rota_YZX,Rota_XZY,Rota_XYZ,Rota_ZYX,Rota_ZXY};
+    for(int i=0;i<6;++i)
+    {
+        Pos primary{},alias{};
+        const bool primaryOk=CalPRY(angleSatA,offAxisGround,rotationTypes[i],primary);
+        const bool aliasOk=CalPRY(angleSatA,offAxisGround,rotationAliases[i],alias);
+        ok &= Check(primaryOk && aliasOk,"Satellite CalPRY valid off-axis fixture");
+        if(primaryOk && aliasOk)
+            ok &= CheckNear(std::sqrt((primary.dX-alias.dX)*(primary.dX-alias.dX)+
+                                      (primary.dY-alias.dY)*(primary.dY-alias.dY)+
+                                      (primary.dZ-alias.dZ)*(primary.dZ-alias.dZ)),0,1e-12,
+                            "Satellite CalPRY rotation order alias pair");
+    }
+
     std::vector<Satellite_Element> mixed={tleSeed,origins[1]};
     const Pos southPole={0,-90,0};
     ok &= Check(CalPDOP({},start,oneMinute,60,southPole).empty(),"Satellite CalPDOP empty input");
     ok &= Check(CalPDOP(mixed,start,oneMinute,0,southPole).empty(),"Satellite CalPDOP zero step");
+    ok &= Check(CalPDOP(mixed,oneMinute,start,60,southPole).empty(),"Satellite CalPDOP reversed time range");
+    ok &= Check(CalPDOP(mixed,start,oneMinute,60,Pos{std::numeric_limits<double>::quiet_NaN(),0,0}).empty(),
+                "Satellite CalPDOP rejects invalid station");
     ok &= Check(CalPDOP(mixed,start,oneMinute,(std::numeric_limits<double>::max)(),southPole).empty(),
                 "Satellite CalPDOP rejects step overflow");
     const std::vector<double> pdop=CalPDOP(mixed,start,oneMinute,60,southPole);
     ok &= Check(pdop.size()==2,"Satellite CalPDOP mixed TLE and TwoBody samples");
     for(double value:pdop) ok &= CheckNear(value,0,1e-12,"Satellite CalPDOP below-horizon mixed constellation");
+    const BJTime halfMinute(2000,6,28,2,50,30,0);
+    const std::vector<double> shortPdop=CalPDOP(mixed,start,halfMinute,60,southPole);
+    ok &= Check(shortPdop.size()==2,"Satellite CalPDOP shorter-than-step interval includes both endpoints");
+
+    const BJTime meoStart(2024,1,1,12,0,0,0);
+    const std::vector<Satellite_Element> meo=CreatePdopMEOConstellation(meoStart);
+    const BJTime meoEnd(2024,1,1,16,0,0,0);
+    const Pos benchmarkStation={-70.0,40.0,0.0};
+    double stationX=0,stationY=0,stationZ=0;
+    GisMath::InitGis(GisMath::WGS_84);
+    const bool stationConverted=GisMath::LBH2XYZ(benchmarkStation.dX*DD2R,benchmarkStation.dY*DD2R,
+                                                  benchmarkStation.dZ,stationX,stationY,stationZ);
+    std::vector<Math::CVector> visibleRows;
+    Satellite_Element visibleMEO{};
+    bool foundVisibleMEO=false;
+    for(size_t satellite=0;satellite<meo.size();++satellite)
+    {
+        SatellitePos track;
+        const bool propagated=TwoBody(meoStart,meoStart,60,meo[satellite].stKepler,track);
+        ok &= Check(propagated && track.vECF.size()==1,"Satellite PDOP independent TwoBody point fixture");
+        if(propagated && track.vECF.size()==1 && stationConverted)
+        {
+            PV target{};
+            target.stP=track.vECF[0].stP;
+            const Pos ground={stationX,stationY,stationZ};
+            if(IsVisible(target.stP,ground,5*DD2R))
+            {
+                if(!foundVisibleMEO) { visibleMEO=meo[satellite]; foundVisibleMEO=true; }
+                Math::CVector los(target.stP.dX-stationX,target.stP.dY-stationY,target.stP.dZ-stationZ);
+                los.Normalize();
+                Math::CVector row(4);
+                row(0)=los(0); row(1)=los(1); row(2)=los(2); row(3)=-1;
+                visibleRows.push_back(row);
+            }
+        }
+    }
+    ok &= Check(visibleRows.size()>=4,"Satellite PDOP independent fixture has sufficient visible satellites");
+    if(visibleRows.size()>=4)
+    {
+        Math::CMatrix geometry(static_cast<unsigned int>(visibleRows.size()),4);
+        for(size_t i=0;i<visibleRows.size();++i) geometry.SetRow(static_cast<unsigned int>(i),visibleRows[i]);
+        const Math::CMatrix inverse=Math::CVecMat::Inv(Math::CVecMat::Transp(geometry)*geometry);
+        ok &= Check(bool(inverse),"Satellite PDOP independent geometry matrix is invertible");
+        if(inverse)
+        {
+            const std::vector<double> independentPdop=CalPDOP(meo,meoStart,meoStart,60,benchmarkStation);
+            ok &= Check(independentPdop.size()==1,"Satellite CalPDOP single epoch output");
+            if(independentPdop.size()==1)
+                ok &= CheckNear(independentPdop[0],std::sqrt(inverse(0,0)+inverse(1,1)+inverse(2,2)),1e-10,
+                                "Satellite CalPDOP equals independently propagated visible geometry");
+        }
+    }
+    std::string savedThreads;
+    bool hadThreads=false;
+#ifdef _WIN32
+    char *oldThreads=NULL;
+    size_t oldThreadsLength=0;
+    if(_dupenv_s(&oldThreads,&oldThreadsLength,"VERSIONMATH_THREADS")==0 && oldThreads)
+    {
+        savedThreads=oldThreads;
+        hadThreads=true;
+        free(oldThreads);
+    }
+#else
+    const char *oldThreads=std::getenv("VERSIONMATH_THREADS");
+    hadThreads=oldThreads!=NULL;
+    if(hadThreads) savedThreads=oldThreads;
+#endif
+    const auto setThreadCount=[](const char *value)->bool
+    {
+#ifdef _WIN32
+        return _putenv_s("VERSIONMATH_THREADS",value?value:"")==0;
+#else
+        return value ? setenv("VERSIONMATH_THREADS",value,1)==0 : unsetenv("VERSIONMATH_THREADS")==0;
+#endif
+    };
+    ok &= Check(setThreadCount("1"),"Satellite sets serial PDOP worker count");
+    const std::vector<double> serialPdop=CalPDOP(meo,meoStart,meoEnd,60,benchmarkStation);
+    std::vector<Satellite_Element> mixedMEO=meo;
+    Satellite_Element tleMEO{};
+    tleMEO.elemType=SAT_TLE;
+    const Math::CVector tleElements(visibleMEO.stKepler.dA,visibleMEO.stKepler.dE,visibleMEO.stKepler.dI,
+                                    visibleMEO.stKepler.dRAAN,visibleMEO.stKepler.dW,visibleMEO.stKepler.dMA);
+    const Aerospace::CDate tleEpoch(meoStart.nYear,meoStart.uMonth,meoStart.uDay,meoStart.uHour,
+                                     meoStart.uMinute,meoStart.uSecond,Aerospace::BJ);
+    char tleLines[2][73]{};
+    const bool createdTle=foundVisibleMEO && Satellite::CKepler::Classical2TLE(tleElements,tleEpoch.GetJD(),50001,tleLines);
+    ok &= Check(createdTle,"Satellite visible MEO TLE fixture generation");
+    if(createdTle)
+    {
+        tleMEO.stTLE.sLine1=tleLines[0];
+        tleMEO.stTLE.sLine2=tleLines[1];
+    }
+    mixedMEO.push_back(tleMEO);
+    const std::vector<double> mixedSerial=CalPDOP(mixedMEO,meoStart,meoEnd,60,benchmarkStation);
+    ok &= Check(setThreadCount("4"),"Satellite sets parallel PDOP worker count");
+    const std::vector<double> parallelPdop=CalPDOP(meo,meoStart,meoEnd,60,benchmarkStation);
+    std::vector<Satellite_Element> invalidParallel=meo;
+    invalidParallel[0].stKepler.stEpoch=BJTime();
+    const std::vector<double> failedParallel=CalPDOP(invalidParallel,meoStart,meoEnd,60,benchmarkStation);
+    ok &= Check(failedParallel.empty(),"Satellite parallel CalPDOP rejects invalid worker satellite epoch");
+    const std::vector<double> recoveredParallel=CalPDOP(meo,meoStart,meoEnd,60,benchmarkStation);
+    ok &= Check(recoveredParallel.size()==serialPdop.size(),
+                "Satellite parallel CalPDOP recovers after worker failure");
+    if(recoveredParallel.size()==serialPdop.size())
+        for(size_t i=0;i<serialPdop.size();++i)
+            ok &= CheckNear(recoveredParallel[i],serialPdop[i],1e-10,
+                            "Satellite CalPDOP post-failure result matches serial");
+    const std::vector<double> mixedParallel=CalPDOP(mixedMEO,meoStart,meoEnd,60,benchmarkStation);
+    ok &= Check(mixedSerial.size()==241 && mixedParallel.size()==mixedSerial.size(),
+                "Satellite mixed TLE and two-body PDOP sample counts");
+    ok &= Check(serialPdop.size()==mixedSerial.size(),"Satellite pure and mixed PDOP sample counts agree");
+    if(mixedSerial.size()==mixedParallel.size())
+    {
+        bool tleChangesGeometry=false;
+        for(size_t i=0;i<mixedSerial.size();++i)
+        {
+            ok &= CheckNear(mixedParallel[i],mixedSerial[i],1e-10,
+                            "Satellite mixed TLE and two-body serial/parallel PDOP match");
+            if(serialPdop.size()==mixedSerial.size())
+                tleChangesGeometry |= std::isfinite(mixedSerial[i]) && std::isfinite(serialPdop[i]) &&
+                                      std::fabs(mixedSerial[i]-serialPdop[i])>1e-12;
+        }
+        if(serialPdop.size()==mixedSerial.size())
+            ok &= Check(tleChangesGeometry,"Satellite mixed TLE contributes to visible MEO PDOP geometry");
+    }
+    ok &= Check(setThreadCount(hadThreads?savedThreads.c_str():NULL),"Satellite restores PDOP worker environment");
+    ok &= Check(serialPdop.size()==241 && parallelPdop.size()==serialPdop.size(),
+                "Satellite CalPDOP MEO samples include endpoint");
+    if(serialPdop.size()==parallelPdop.size())
+        for(size_t i=0;i<serialPdop.size();++i)
+            ok &= Check(std::isfinite(serialPdop[i]) && serialPdop[i]>0.0 &&
+                        CheckNear(parallelPdop[i],serialPdop[i],1e-10,
+                                  "Satellite CalPDOP serial and parallel point match"),
+                        "Satellite CalPDOP MEO finite positive geometry");
+    std::vector<std::vector<double> > concurrentPdop(4);
+    std::vector<std::thread> pdopWorkers;
+    std::atomic<bool> pdopStarted(false);
+    for(size_t worker=0;worker<concurrentPdop.size();++worker)
+        pdopWorkers.push_back(std::thread([&,worker]() {
+            while(!pdopStarted.load()) std::this_thread::yield();
+            concurrentPdop[worker]=CalPDOP(meo,meoStart,meoEnd,60,benchmarkStation);
+        }));
+    pdopStarted.store(true);
+    for(size_t worker=0;worker<pdopWorkers.size();++worker) pdopWorkers[worker].join();
+    for(size_t worker=0;worker<concurrentPdop.size();++worker)
+    {
+        ok &= Check(concurrentPdop[worker].size()==serialPdop.size(),"Satellite concurrent CalPDOP sample count");
+        if(concurrentPdop[worker].size()==serialPdop.size())
+            for(size_t i=0;i<serialPdop.size();++i)
+                ok &= CheckNear(concurrentPdop[worker][i],serialPdop[i],1e-10,
+                                "Satellite concurrent CalPDOP deterministic order");
+    }
 
     const BJTime visibleStart(2000,6,28,2,45,0,0),visibleEnd(2000,6,28,2,55,0,0);
     Satellite_Element visibleTle=tleSeed;
@@ -554,6 +857,7 @@ bool SatelliteRegression()
     const double angles[]={10*DD2R,30*DD2R,1*DD2R};
     const double durationTolerance=0.01;
     const ShapeType shapes[]={eEllipse,eRectangle};
+    std::vector<Period> narrowPeriods[2];
     for(int angleIndex=0;angleIndex<3;++angleIndex)
         for(int shapeIndex=0;shapeIndex<2;++shapeIndex)
         {
@@ -561,6 +865,7 @@ bool SatelliteRegression()
             const std::vector<Period> periods=VisiblePeriod(visibleStart,visibleEnd,visibleTle,station,
                                                              Rota_PRY,zeroAttitude,angles[angleIndex],
                                                              angles[angleIndex],shape);
+            if(angleIndex==2) narrowPeriods[shapeIndex]=periods;
             ok &= Check(periods.size()==1,"Satellite visibility periods are deduplicated");
             if(periods.size()==1)
             {
@@ -580,12 +885,290 @@ bool SatelliteRegression()
                             "Satellite visibility footprint is populated");
             }
         }
+    if(narrowPeriods[0].size()==1 && narrowPeriods[1].size()==1)
+    {
+        const auto utcMjd=[](const BJTime& calendar)
+        {
+            return Aerospace::CDate(calendar.nYear,calendar.uMonth,calendar.uDay,calendar.uHour,calendar.uMinute,
+                                    calendar.uSecond+calendar.uMSecond/1000.0,Aerospace::UTC).GetMJD();
+        };
+        const double first=std::min(utcMjd(narrowPeriods[0][0].stStart),utcMjd(narrowPeriods[1][0].stStart));
+        const double last=std::max(utcMjd(narrowPeriods[0][0].stEnd),utcMjd(narrowPeriods[1][0].stEnd));
+        SatellitePos sampledPass;
+        ok &= Check(SGP4(BeijingCalendar(first-2/86400.0),BeijingCalendar(last+2/86400.0),1000,
+                        visibleTle.stTLE.sLine1,visibleTle.stTLE.sLine2,sampledPass),
+                    "Satellite SGP4 produces one-second ECF samples for short ground passage");
+        const Pos radianStation={station.dX*DD2R,station.dY*DD2R,station.dZ};
+        const float halfAngle=static_cast<float>(angles[2]);
+        for(int shapeIndex=0;shapeIndex<2;++shapeIndex)
+        {
+            const std::vector<Period> sampled=shapeIndex==0 ? IntersectCircle(sampledPass,radianStation,halfAngle) :
+                IntersectRectangle(sampledPass,radianStation,halfAngle,halfAngle);
+            ok &= Check(sampled.size()==1,"Satellite SGP4-to-ground passage integration retains narrow interval");
+            if(sampled.size()==1)
+            {
+                // Linear interpolation of one-second ECF samples permits 20 ms
+                // against the propagated TLE baseline; new calendars are Beijing.
+                ok &= CheckNear(sampled[0].dDurationTime,expectedDuration[2][shapeIndex],0.02,
+                                "Satellite sampled ground passage matches one-degree TLE duration");
+                ok &= CheckNear((BeijingMjd(sampled[0].stStart)-utcMjd(narrowPeriods[shapeIndex][0].stStart))*86400.0,0,0.02,
+                                "Satellite sampled Beijing entry and TLE UTC entry denote same instant");
+                ok &= CheckNear((BeijingMjd(sampled[0].stEnd)-utcMjd(narrowPeriods[shapeIndex][0].stEnd))*86400.0,0,0.02,
+                                "Satellite sampled Beijing exit and TLE UTC exit denote same instant");
+            }
+        }
+    }
     const BJTime clipStart(2000,6,28,2,49,59,0),clipEnd(2000,6,28,2,50,1,0);
     const std::vector<Period> clipped=VisiblePeriod(clipStart,clipEnd,visibleTle,station,Rota_PRY,
                                                      zeroAttitude,10*DD2R,10*DD2R,eEllipse);
     ok &= Check(clipped.size()==1,"Satellite clipped visibility interval retained");
     if(clipped.size()==1)
         ok &= CheckNear(clipped[0].dDurationTime,2.0,0.01,"Satellite visibility clipped to requested endpoints");
+    return ok;
+}
+
+bool ToolkitRegression()
+{
+    bool ok=true;
+    GisMath::InitGis(GisMath::WGS_84);
+    const double base=60000.0;
+    const Pos zero={0,0,0},ground={0,0,0};
+    const PV eye={{7000000,0,0},{0,7500,0}};
+    const PV target={{6800000,0,0},{0,7400,0}};
+    const PV original={{7000000,0,0},{100,7200,1300}};
+    const double turn=0.23,speed=std::sqrt(100.0*100+7200.0*7200+1300.0*1300);
+    const double tangentialSpeed=std::sqrt(7200.0*7200+1300.0*1300);
+    const Kepler inserted=InsertOribit(original,turn);
+    const Math::CVector state=Satellite::CKepler::State(GM_Earth,
+        Math::CVector(inserted.dA,inserted.dE,inserted.dI,inserted.dRAAN,inserted.dW,inserted.dMA));
+    ok &= Check(state.Size()==6,"Toolkit PV insert orbit returns reconstructible elements");
+    if(state.Size()==6)
+    {
+        const double expected[]={7000000,0,0,0,
+            speed*(7200*std::cos(turn)+1300*std::sin(turn))/tangentialSpeed,
+            speed*(1300*std::cos(turn)-7200*std::sin(turn))/tangentialSpeed};
+        for(int i=0;i<6;++i)
+            ok &= CheckNear(state(i),expected[i],i<3?1e-4:1e-5,"Toolkit PV insert preserves crossing position and turns tangential velocity");
+        ok &= CheckNear(state.slice(3,5).Length(),speed,1e-5,"Toolkit PV insert preserves velocity magnitude");
+    }
+    ok &= Check(inserted.stEpoch.nYear==0 && inserted.stEpoch.uMonth==0 && inserted.stEpoch.uDay==0 &&
+                inserted.stEpoch.uHour==0 && inserted.stEpoch.uMinute==0 && inserted.stEpoch.uSecond==0 && inserted.stEpoch.uMSecond==0,
+                "Toolkit epoch-free PV insert leaves epoch empty");
+    Satellite_Element sameEpoch{};
+    sameEpoch.elemType=SAT_PV;
+    sameEpoch.stSatPV.stEpoch=BJTime(2023,2,25,8,0,0,0);
+    sameEpoch.stSatPV.stPV=original;
+    const Kepler dated=InsertOribit(sameEpoch,turn,sameEpoch.stSatPV.stEpoch);
+    const Math::CVector datedState=Satellite::CKepler::State(GM_Earth,
+        Math::CVector(dated.dA,dated.dE,dated.dI,dated.dRAAN,dated.dW,dated.dMA));
+    ok &= Check(datedState.Size()==6 && state.Size()==6,"Toolkit PV insert agrees with dated SAT_PV overload");
+    if(datedState.Size()==6 && state.Size()==6)
+        for(int i=0;i<6;++i) ok &= CheckNear(datedState(i),state(i),i<3?1e-4:1e-5,"Toolkit PV insert same-epoch overload state");
+    const double nan=std::numeric_limits<double>::quiet_NaN();
+    const PV invalidStates[]={PV{},{{7000000,0,0},{0,0,0}},{{7000000,0,0},{7500,0,0}},{{nan,0,0},{0,7500,0}}};
+    for(const PV& invalid:invalidStates)
+    {
+        const Kepler rejected=InsertOribit(invalid,turn);
+        ok &= Check(rejected.dA==0 && rejected.dE==0 && rejected.dI==0 && rejected.dRAAN==0 && rejected.dW==0 && rejected.dMA==0,
+                    "Toolkit PV insert rejects zero collinear and nonfinite states");
+    }
+    ok &= Check(InsertOribit(original,nan).dA==0,"Toolkit PV insert rejects nonfinite turn angle");
+    // Only populate the frame consumed by each API; vTimes, rather than uStepMs,
+    // describes these deliberately asynchronous and nonuniform UTC grids.
+    const auto track=[base](const std::vector<double>& seconds,const std::vector<PV>& states,bool inertial)
+    {
+        SatellitePos result{};
+        for(double second:seconds) result.vTimes.push_back(base+second/86400.0);
+        if(!seconds.empty())
+        {
+            result.stStart=BeijingCalendar(result.vTimes.front());
+            result.stEnd=BeijingCalendar(result.vTimes.back());
+        }
+        if(inertial) result.vJ2000=states;
+        else result.vECF=states;
+        return result;
+    };
+    const SatellitePos eyes=track({0.125,4.125,8.125,12.125},{eye,eye,eye,eye},true);
+    SatellitePos targets=track({2.125,6.125,10.125},{target,target,target},true);
+    const float cone=static_cast<float>(30*DD2R);
+    ok &= CheckSinglePeriod(VisiblePeriod(eyes,targets,cone),base,2.125,10.125,
+                            "Toolkit intersatellite asynchronous overlap uses J2000 and Beijing periods");
+    targets.vJ2000.front().stP.dY=-200000;
+    targets.vJ2000.back().stP.dY=200000;
+    const double coneCrossing=200000*std::tan(cone)/50000;
+    ok &= CheckSinglePeriod(VisiblePeriod(eyes,targets,cone),base,6.125-coneCrossing,6.125+coneCrossing,
+                            "Toolkit intersatellite interpolated entry and exit");
+    SatellitePos blocked=track({2.125,10.125},{{{-7000000,0,0},{0,7400,0}},{{-7000000,0,0},{0,7400,0}}},true);
+    ok &= Check(VisiblePeriod(eyes,blocked,cone).empty(),"Toolkit intersatellite Earth occultation");
+    const SatellitePos separate=track({20.125,21.125},{target,target},true);
+    ok &= Check(VisiblePeriod(eyes,separate,cone).empty(),"Toolkit intersatellite disjoint grids");
+    SatellitePos bad=eyes;
+    bad.vTimes[1]=bad.vTimes[0];
+    ok &= Check(VisiblePeriod(bad,targets,cone).empty(),"Toolkit intersatellite duplicate timestamps rejected");
+    bad=targets; std::reverse(bad.vTimes.begin(),bad.vTimes.end());
+    ok &= Check(VisiblePeriod(eyes,bad,cone).empty(),"Toolkit intersatellite decreasing timestamps rejected");
+    bad=targets; bad.vTimes[1]=std::numeric_limits<double>::quiet_NaN();
+    ok &= Check(VisiblePeriod(eyes,bad,cone).empty(),"Toolkit intersatellite nonfinite timestamp rejected");
+    bad=targets; bad.vJ2000.pop_back();
+    ok &= Check(VisiblePeriod(eyes,bad,cone).empty() && VisiblePeriod(eyes,targets,0).empty(),
+                "Toolkit intersatellite invalid samples and cone rejected");
+
+    const double radius=6378137.0,height=500000.0,r=radius+height;
+    const PV nadir={{r,0,0},{0,7500,0}};
+    PV before=nadir,after=nadir;
+    before.stP.dY=-300000; after.stP.dY=300000;
+    const SatellitePos passage=track({0.125,10.125,20.125},{before,nadir,after},false);
+    const SatellitePos shortPassage=track({0.125,20.125},{before,after},false);
+    const float halfAngle=static_cast<float>(10*DD2R);
+    const double tangent=std::tan(halfAngle);
+    // For P=(r,y,0), ground=(a,0,0), tan(off-axis)=a*abs(y)/(r*h+y*y).
+    const double edgeY=2*tangent*r*height/(radius+std::sqrt(radius*radius-4*tangent*tangent*r*height));
+    const double enter=10.125-edgeY/30000,leave=10.125+edgeY/30000;
+    PV clippedFirst=nadir,clippedLast=nadir;
+    clippedFirst.stP.dY=30000*(8.375-10.125);
+    clippedLast.stP.dY=30000*(15.875-10.125);
+    const SatellitePos clipped=track({8.375,10.125,15.875},{clippedFirst,nadir,clippedLast},false);
+    const SatellitePos full=track({0.125,20.125},{nadir,nadir},false);
+    const Pos corner={0.012,0.012,0};
+    Math::CVector cornerXYZ;
+    ok &= Check(GisMath::LBH2XYZ(Math::CVector(corner.dX,corner.dY,corner.dZ),cornerXYZ),
+                "Toolkit ground corner setup");
+    if(cornerXYZ.Size()==3)
+    {
+        const Pos point={cornerXYZ(0),cornerXYZ(1),cornerXYZ(2)};
+        ok &= Check(RectangleVisible(nadir,point,zero,halfAngle,halfAngle,Rota_PRY) &&
+                    !EllipseVisible(nadir,point,zero,halfAngle,halfAngle,Rota_PRY),
+                    "Toolkit ground corner lies only in rectangular field");
+    }
+    for(int rectangle=0;rectangle<2;++rectangle)
+    {
+        const auto periods=[&](const SatellitePos& samples,const Pos& point,float angle)
+        {
+            return rectangle ? IntersectRectangle(samples,point,angle,angle) : IntersectCircle(samples,point,angle);
+        };
+        ok &= CheckSinglePeriod(periods(passage,ground,halfAngle),base,enter,leave,
+                                "Toolkit ground passage interpolates millisecond boundaries");
+        ok &= CheckSinglePeriod(periods(shortPassage,ground,halfAngle),base,enter,leave,
+                                "Toolkit ground passage finds short interval between two invisible endpoints");
+        ok &= CheckSinglePeriod(periods(full,ground,halfAngle),base,0.125,20.125,
+                                "Toolkit ground passage keeps complete interval");
+        ok &= CheckSinglePeriod(periods(clipped,ground,halfAngle),base,8.375,leave,
+                                "Toolkit ground passage clips at first sample");
+        const std::vector<Period> cornerPeriods=periods(full,corner,halfAngle);
+        if(rectangle) ok &= CheckSinglePeriod(cornerPeriods,base,0.125,20.125,"Toolkit rectangular corner passage");
+        else ok &= Check(cornerPeriods.empty(),"Toolkit circular field excludes rectangle corner");
+        bad=passage; bad.vECF.pop_back();
+        ok &= Check(periods(bad,ground,halfAngle).empty(),"Toolkit ground passage mismatched arrays rejected");
+        bad=passage; bad.vTimes[1]=bad.vTimes[0];
+        ok &= Check(periods(bad,ground,halfAngle).empty(),"Toolkit ground passage invalid time axis rejected");
+        bad=passage; bad.vECF[1].stP.dX=std::numeric_limits<double>::quiet_NaN();
+        ok &= Check(periods(bad,ground,halfAngle).empty() && periods(SatellitePos{},ground,halfAngle).empty() &&
+                    periods(full,ground,0).empty(),"Toolkit ground passage invalid data rejected");
+        ok &= Check(periods(full,Pos{DPI,0,0},halfAngle).empty(),"Toolkit ground passage rejects occulted point");
+    }
+
+    // Check the returned surface and projected boundary through public geometry,
+    // accepting either winding and any starting corner.
+    const auto footprint=[&](const std::vector<Pos>& points,const Pos& attitude,double horizontal,double vertical)
+    {
+        bool valid=points.size()>=3;
+        const Math::CMatrix rotation=Math::CYPRAngle::CreateMatrix(attitude.dX,attitude.dY,attitude.dZ,Math::PRY)*CalSatMatrix(nadir);
+        std::vector<Math::CVector> projected;
+        for(const Pos& point:points)
+        {
+            Math::CVector xyz;
+            if(!std::isfinite(point.dX) || !std::isfinite(point.dY) || !Near(point.dZ,0,0.05) ||
+               std::fabs(point.dX)>180 || std::fabs(point.dY)>90 ||
+               !GisMath::LBH2XYZ(Math::CVector(point.dX*DD2R,point.dY*DD2R,point.dZ),xyz))
+                return false;
+            const Math::CVector ray=xyz-Math::CVector(r,0,0),local=rotation*ray;
+            if(local(2)<=0) return false;
+            const double x=local(0)/local(2),y=local(1)/local(2);
+            valid &= std::fabs(x)<=std::tan(horizontal)+1e-6 && std::fabs(y)<=std::tan(vertical)+1e-6;
+            const Math::CVector normal(std::cos(point.dY*DD2R)*std::cos(point.dX*DD2R),
+                                       std::cos(point.dY*DD2R)*std::sin(point.dX*DD2R),std::sin(point.dY*DD2R));
+            valid &= Math::CVecMat::Dot(-ray,normal)>=-2; // visible surface, including tangent points
+            projected.push_back(Math::CVector(x,y,0));
+        }
+        double winding=0;
+        for(size_t i=0;i<projected.size();++i)
+        {
+            const Math::CVector a=projected[(i+1)%projected.size()]-projected[i];
+            const Math::CVector b=projected[(i+2)%projected.size()]-projected[(i+1)%projected.size()];
+            const double turn=a(0)*b(1)-a(1)*b(0);
+            if(std::fabs(turn)>1e-10)
+            {
+                if(winding==0) winding=turn;
+                valid &= turn*winding>0;
+            }
+        }
+        return valid && winding!=0;
+    };
+    const double horizontal=10*DD2R,vertical=6*DD2R;
+    const std::vector<Pos> rays={{-std::tan(horizontal),-std::tan(vertical),1},
+        {std::tan(horizontal),-std::tan(vertical),1},{std::tan(horizontal),std::tan(vertical),1},
+        {-std::tan(horizontal),std::tan(vertical),1}};
+    const Pos attitudes[]={zero,{0,15*DD2R,0}};
+    for(const Pos& attitude:attitudes)
+    {
+        const std::vector<Pos> actual=IntersectRectangle(nadir,attitude,Rota_PRY,horizontal,vertical);
+        const std::vector<Pos> expected=Intersect(nadir,Math::CYPRAngle::CreateMatrix(attitude.dX,attitude.dY,attitude.dZ,Math::PRY),rays);
+        bool corners=actual.size()>=4 && expected.size()==4;
+        for(const Pos& point:expected)
+        {
+            int matches=0;
+            for(const Pos& found:actual)
+                if(Near(found.dX,point.dX,1e-7) && Near(found.dY,point.dY,1e-7) && Near(found.dZ,point.dZ,0.05)) ++matches;
+            corners &= matches==1;
+        }
+        const Math::CMatrix rotation=Math::CYPRAngle::CreateMatrix(attitude.dX,attitude.dY,attitude.dZ,Math::PRY)*CalSatMatrix(nadir);
+        for(const Pos& point:actual)
+        {
+            Math::CVector xyz;
+            if(!GisMath::LBH2XYZ(Math::CVector(point.dX*DD2R,point.dY*DD2R,point.dZ),xyz))
+            {
+                corners=false;
+                continue;
+            }
+            const Math::CVector local=rotation*(xyz-Math::CVector(r,0,0));
+            corners &= local(2)>0 && (Near(std::fabs(local(0)/local(2)),std::tan(horizontal),1e-6) ||
+                                     Near(std::fabs(local(1)/local(2)),std::tan(vertical),1e-6));
+        }
+        ok &= Check(corners && footprint(actual,attitude,horizontal,vertical),
+                    "Toolkit rectangular footprint includes four corners once and ordered edge points with attitude");
+    }
+    const std::vector<Pos> ellipse=IntersectCircle(nadir,zero,Rota_PRY,horizontal,vertical);
+    ok &= Check(footprint(ellipse,zero,horizontal,vertical),
+                "Toolkit elliptical footprint spans two dimensions rather than a cos-cos line");
+    ok &= Check(IntersectRectangle(nadir,Pos{0,DPI,0},Rota_PRY,horizontal,vertical).empty(),
+                "Toolkit rectangular footprint pointing away from Earth");
+    const Pos limbAttitude={0,70*DD2R,0};
+    const std::vector<Pos> partial=IntersectRectangle(nadir,limbAttitude,Rota_PRY,8*DD2R,8*DD2R);
+    bool tangentPoint=false;
+    for(const Pos& point:partial)
+    {
+        Math::CVector xyz;
+        if(GisMath::LBH2XYZ(Math::CVector(point.dX*DD2R,point.dY*DD2R,point.dZ),xyz))
+        {
+            const Math::CVector normal(std::cos(point.dY*DD2R)*std::cos(point.dX*DD2R),
+                                      std::cos(point.dY*DD2R)*std::sin(point.dX*DD2R),std::sin(point.dY*DD2R));
+            tangentPoint |= std::fabs(Math::CVecMat::Dot(Math::CVector(r,0,0)-xyz,normal))<2;
+        }
+    }
+    ok &= Check(footprint(partial,limbAttitude,8*DD2R,8*DD2R) && tangentPoint,
+                "Toolkit rectangular footprint clips partially at ellipsoid horizon");
+    const std::vector<Pos> wholeLimb=IntersectRectangle(nadir,zero,Rota_PRY,80*DD2R,80*DD2R);
+    double minLon=180,maxLon=-180,minLat=90,maxLat=-90;
+    for(const Pos& point:wholeLimb)
+    {
+        minLon=std::min(minLon,point.dX); maxLon=std::max(maxLon,point.dX);
+        minLat=std::min(minLat,point.dY); maxLat=std::max(maxLat,point.dY);
+    }
+    ok &= Check(footprint(wholeLimb,zero,80*DD2R,80*DD2R) && minLon<-20 && maxLon>20 && minLat<-20 && maxLat>20,
+                "Toolkit rectangular footprint retains entire horizon when all four corner rays miss");
+    const BJTime solarStart(2023,2,25,0,0,0,0),solarEnd(2023,2,26,0,0,0,0);
+    ok &= Check(SolarAltitude(solarStart,solarEnd,static_cast<float>(10*DD2R),static_cast<float>(30*DD2R),Pos{120*DD2R,0,0}).empty(),
+                "Toolkit SolarAltitude without initialized JPL returns empty");
     return ok;
 }
 
@@ -619,8 +1202,179 @@ bool DataRegression(const std::string& root)
     const Math::CVector sun=Aerospace::CJPLEphemeris::GetInstance()->GetSunPos(time.GetTT());
     const Math::CVector moon=Aerospace::CJPLEphemeris::GetInstance()->GetMoonPos(time.GetTT());
     ok &= Check(sun.Size()==3 && moon.Size()==3,"Satellite JPL positions available");
+    const Math::CVector sameBody=Aerospace::CJPLEphemeris::GetInstance()->GetPos(time.GetTT(),Aerospace::Earth,Aerospace::Earth);
+    ok &= Check(sameBody.Size()==3 && sameBody(0)==0 && sameBody(1)==0 && sameBody(2)==0,
+                "Satellite JPL initialized same-body position is a three-component zero vector");
     if(sun.Size()==3) ok &= Check(Math::CVecMat::Norm(sun)>1.4e11 && Math::CVecMat::Norm(sun)<1.6e11,"Satellite Sun distance magnitude");
     if(moon.Size()==3) ok &= Check(Math::CVecMat::Norm(moon)>3.0e8 && Math::CVecMat::Norm(moon)<4.5e8,"Satellite Moon distance magnitude");
+    ok &= Check(Aerospace::CJPLEphemeris::GetInstance()->GetSunPos(1e8).IsEmpty(),
+                "Satellite JPL rejects epoch outside ephemeris coverage");
+    ok &= Check(Aerospace::CJPLEphemeris::GetInstance()->GetSunPos(time.GetTT()).Size()==3,
+                "Satellite JPL normal query recovers after out-of-range epoch");
+    const double queryMjd[]={51544.0,53000.0,54000.0,55000.0};
+    Math::CVector expectedSun[4],expectedMoon[4],parallelSun[4],parallelMoon[4];
+    Aerospace::BulletinB expectedIers[4],parallelIers[4];
+    bool parallelIersFound[4]={false,false,false,false};
+    double expectedDensity[4]={0,0,0,0},parallelDensity[4]={0,0,0,0};
+    std::atomic<bool> dataConcurrentOk(true);
+    bool densityCompared[4]={false,false,false,false};
+    const auto validJplPosition=[](const Math::CVector& value,const Math::CVector& expected)
+    {
+        if(value.IsEmpty()) return true;
+        if(value.Size()!=3 || expected.Size()!=3) return false;
+        for(int axis=0;axis<3;++axis)
+            if(!std::isfinite(value(axis)) || !std::isfinite(expected(axis)) ||
+               std::fabs(value(axis)-expected(axis))>1e-3) return false;
+        return true;
+    };
+    for(int i=0;i<4;++i)
+    {
+        const Aerospace::CTimeSys queryTime(Aerospace::CDate(queryMjd[i],Aerospace::UTC));
+        expectedSun[i]=Aerospace::CJPLEphemeris::GetInstance()->GetSunPos(queryTime.GetTT());
+        expectedMoon[i]=Aerospace::CJPLEphemeris::GetInstance()->GetMoonPos(queryTime.GetTT());
+        ok &= Check(Aerospace::CIRESInfo::GetInstance()->GetBulletinB(queryMjd[i],expectedIers[i]),
+                    "Satellite IERS concurrent query reference setup");
+        Math::CVector position(6778137.0+i*100000.0,1000.0*i,-500.0*i);
+        expectedDensity[i]=Physical::CAtmosphere::GetDensity(queryMjd[i],position,expectedSun[i],NRLMSISE2000);
+    }
+    std::vector<std::thread> dataWorkers;
+    std::atomic<bool> dataGo(false);
+    for(int worker=0;worker<4;++worker)
+        dataWorkers.push_back(std::thread([&,worker]() {
+            while(!dataGo.load()) std::this_thread::yield();
+            const int i=3-worker;
+            for(int pass=0;pass<64;++pass)
+            {
+                const Aerospace::CTimeSys queryTime(Aerospace::CDate(queryMjd[i],Aerospace::UTC));
+                parallelSun[i]=Aerospace::CJPLEphemeris::GetInstance()->GetSunPos(queryTime.GetTT());
+                parallelMoon[i]=Aerospace::CJPLEphemeris::GetInstance()->GetMoonPos(queryTime.GetTT());
+                parallelIersFound[i]=Aerospace::CIRESInfo::GetInstance()->GetBulletinB(queryMjd[i],parallelIers[i]);
+                bool valid=parallelSun[i].Size()==3 && parallelMoon[i].Size()==3 &&
+                           validJplPosition(parallelSun[i],expectedSun[i]) &&
+                           validJplPosition(parallelMoon[i],expectedMoon[i]) && parallelIersFound[i] &&
+                           std::fabs(parallelIers[i].dUT1_UTC-expectedIers[i].dUT1_UTC)<=1e-12;
+                Math::CVector position(6778137.0+i*100000.0,1000.0*i,-500.0*i);
+                parallelDensity[i]=Physical::CAtmosphere::GetDensity(queryMjd[i],position,parallelSun[i],NRLMSISE2000);
+                densityCompared[i]=true;
+                valid &= std::isfinite(parallelDensity[i]) && parallelDensity[i]>0.0 &&
+                         std::fabs(parallelDensity[i]-expectedDensity[i])<=std::fabs(expectedDensity[i])*1e-10;
+                if(!valid)
+                    dataConcurrentOk.store(false);
+            }
+        }));
+    std::atomic<bool> iersReloadOk(false);
+    dataWorkers.push_back(std::thread([&]() {
+        while(!dataGo.load()) std::this_thread::yield();
+        iersReloadOk.store(Aerospace::CIRESInfo::GetInstance()->Init(root+"/Data/STKData/finals2000A.data"));
+    }));
+    dataGo.store(true);
+    for(size_t worker=0;worker<dataWorkers.size();++worker) dataWorkers[worker].join();
+    ok &= Check(iersReloadOk.load(),"Satellite IERS reload overlaps concurrent readers successfully");
+    ok &= Check(dataConcurrentOk.load(),"Satellite concurrent JPL/IERS/NRLMSISE repeated queries agree with serial");
+    for(int i=0;i<4;++i)
+    {
+        ok &= Check(densityCompared[i],"Satellite concurrent NRLMSISE covers each input");
+        ok &= Check(parallelSun[i].Size()==3 && parallelMoon[i].Size()==3,
+                    "Satellite concurrent JPL cross-cache positions");
+        if(expectedSun[i].Size()==3 && parallelSun[i].Size()==3)
+            for(int axis=0;axis<3;++axis)
+                ok &= CheckNear(parallelSun[i](axis),expectedSun[i](axis),1e-3,"Satellite concurrent JPL Sun agrees with serial");
+        if(expectedMoon[i].Size()==3 && parallelMoon[i].Size()==3)
+            for(int axis=0;axis<3;++axis)
+                ok &= CheckNear(parallelMoon[i](axis),expectedMoon[i](axis),1e-3,"Satellite concurrent JPL Moon agrees with serial");
+        ok &= Check(parallelIersFound[i],"Satellite concurrent IERS query succeeds");
+        if(parallelIersFound[i])
+            ok &= CheckNear(parallelIers[i].dUT1_UTC,expectedIers[i].dUT1_UTC,1e-12,
+                            "Satellite concurrent IERS query agrees with serial");
+        if(densityCompared[i])
+            ok &= Check(std::isfinite(parallelDensity[i]) && parallelDensity[i]>0.0 &&
+                        std::fabs(parallelDensity[i]-expectedDensity[i])<=std::fabs(expectedDensity[i])*1e-10,
+                        "Satellite concurrent NRLMSISE inputs agree with serial");
+    }
+    Aerospace::CJPLEphemeris *retainedJpl=Aerospace::CJPLEphemeris::GetInstance();
+    std::atomic<bool> raceGo(false),raceReady(false),closeReopenOk(false),raceResultsValid(true);
+    std::atomic<unsigned int> completeRaceResults(0);
+    std::vector<std::thread> jplRaceWorkers;
+    for(int worker=0;worker<4;++worker)
+        jplRaceWorkers.push_back(std::thread([&,worker]() {
+            while(!raceGo.load()) std::this_thread::yield();
+            for(int pass=0;pass<64;++pass)
+            {
+                const Math::CVector concurrentSun=retainedJpl->GetSunPos(time.GetTT());
+                const Math::CVector concurrentMoon=retainedJpl->GetMoonPos(time.GetTT());
+                if(!validJplPosition(concurrentSun,sun) || !validJplPosition(concurrentMoon,moon))
+                    raceResultsValid.store(false);
+                if(concurrentSun.Size()==3 && concurrentMoon.Size()==3) completeRaceResults.fetch_add(1);
+                if(worker==0 && pass==0) raceReady.store(true);
+            }
+        }));
+    jplRaceWorkers.push_back(std::thread([&]() {
+        while(!raceGo.load()) std::this_thread::yield();
+        while(!raceReady.load()) std::this_thread::yield();
+        CloseSatelliteToolKit();
+        std::string reopenError;
+        closeReopenOk.store(InitSatelliteToolKit(root,reopenError));
+    }));
+    raceGo.store(true);
+    for(size_t worker=0;worker<jplRaceWorkers.size();++worker) jplRaceWorkers[worker].join();
+    ok &= Check(raceResultsValid.load(),"Satellite JPL query/close race returns only empty or complete correct positions");
+    ok &= Check(completeRaceResults.load()>0,"Satellite JPL query/close race includes complete positions");
+    ok &= Check(closeReopenOk.load(),"Satellite JPL close and reopen races with queries successfully");
+    ok &= Check(retainedJpl->GetSunPos(time.GetTT()).Size()==3,
+                "Satellite retained JPL instance recovers after concurrent reopen");
+
+    const BJTime solarStart(2023,2,25,0,0,0,0),solarEnd(2023,2,26,0,0,0,0);
+    const Pos solarGround={120*DD2R,0,0};
+    const float minimum=static_cast<float>(10*DD2R),maximum=static_cast<float>(30*DD2R);
+    const double solarBase=BeijingMjd(solarStart);
+    const std::vector<Period> solar=SolarAltitude(solarStart,solarEnd,minimum,maximum,solarGround);
+    ok &= Check(solar.size()==2,"Toolkit SolarAltitude nonzero lower and upper limits produce morning and evening intervals");
+    if(solar.size()==2)
+    {
+        double starts[2],ends[2];
+        for(int i=0;i<2;++i)
+        {
+            starts[i]=(BeijingMjd(solar[i].stStart)-solarBase)*86400.0;
+            ends[i]=(BeijingMjd(solar[i].stEnd)-solarBase)*86400.0;
+            ok &= Check(starts[i]>=0 && ends[i]<=86400 && starts[i]<ends[i],
+                        "Toolkit SolarAltitude intervals ordered within requested Beijing day");
+            ok &= CheckNear(solar[i].dDurationTime,ends[i]-starts[i],0.003,
+                            "Toolkit SolarAltitude duration agrees with millisecond calendars");
+            ok &= CheckNear(CalSolarAltitude(solar[i].stStart,solarGround),i==0?minimum:maximum,2e-6,
+                            "Toolkit SolarAltitude entry boundary matches scalar altitude");
+            ok &= CheckNear(CalSolarAltitude(solar[i].stEnd,solarGround),i==0?maximum:minimum,2e-6,
+                            "Toolkit SolarAltitude exit boundary matches scalar altitude");
+            const double middle=CalSolarAltitude(BeijingCalendar(solarBase+(starts[i]+ends[i])/2/86400.0),solarGround);
+            ok &= Check(middle>minimum && middle<maximum,"Toolkit SolarAltitude interior satisfies both limits");
+        }
+        ok &= Check(ends[0]<starts[1] &&
+                    CalSolarAltitude(BeijingCalendar(solarBase+(ends[0]+starts[1])/2/86400.0),solarGround)>maximum,
+                    "Toolkit SolarAltitude midday gap exceeds upper limit");
+        const BJTime clipStart=BeijingCalendar(solarBase+(starts[0]+ends[0])/2/86400.0);
+        const BJTime clipEnd=BeijingCalendar(solarBase+(starts[1]+ends[1])/2/86400.0);
+        const std::vector<Period> clip=SolarAltitude(clipStart,clipEnd,minimum,maximum,solarGround);
+        ok &= Check(clip.size()==2,"Toolkit SolarAltitude preserves both clipped intervals");
+        if(clip.size()==2)
+        {
+            ok &= CheckPeriod(clip[0],solarBase,(BeijingMjd(clipStart)-solarBase)*86400.0,ends[0],
+                              "Toolkit SolarAltitude clips morning start");
+            ok &= CheckPeriod(clip[1],solarBase,starts[1],(BeijingMjd(clipEnd)-solarBase)*86400.0,
+                              "Toolkit SolarAltitude clips evening end");
+        }
+    }
+    ok &= Check(SolarAltitude(solarEnd,solarStart,minimum,maximum,solarGround).empty() &&
+                SolarAltitude(BJTime(2023,13,25,0,0,0,0),solarEnd,minimum,maximum,solarGround).empty(),
+                "Toolkit SolarAltitude rejects reversed and invalid calendars");
+    ok &= Check(SolarAltitude(solarStart,solarEnd,maximum,minimum,solarGround).empty() &&
+                SolarAltitude(solarStart,solarEnd,-minimum,maximum,solarGround).empty() &&
+                SolarAltitude(solarStart,solarEnd,minimum,static_cast<float>(DPI),solarGround).empty(),
+                "Toolkit SolarAltitude rejects invalid altitude limits");
+    ok &= Check(SolarAltitude(solarStart,solarEnd,minimum,maximum,
+                             Pos{std::numeric_limits<double>::quiet_NaN(),0,0}).empty(),
+                "Toolkit SolarAltitude rejects invalid geographic input");
+    ok &= Check(SolarAltitude(BJTime(30000,1,1,0,0,0,0),BJTime(30000,1,1,0,1,0,0),
+                             minimum,maximum,solarGround).empty(),
+                "Toolkit SolarAltitude outside ephemeris coverage returns no periods");
     const double density=Physical::CAtmosphere::GetDensity(60000.0,Math::CVector(6778137,0,0),sun,NRLMSISE2000);
     ok &= Check(std::isfinite(density) && density>0 && density<1e-5,"Satellite NRLMSISE density");
     const Math::CMatrix j2000ToEcf=Aerospace::CCoorSys::J20002ECF(51544.5);
@@ -632,12 +1386,36 @@ bool DataRegression(const std::string& root)
         for(unsigned int i=0;i<3;++i) for(unsigned int j=0;j<3;++j)
             ok &= CheckNear(composed(i,j),j2000ToEcf(i,j),1e-12,"Satellite J2000-to-ECF shared UT1/polar-motion path");
     CloseSatelliteToolKit();
+    ok &= Check(retainedJpl->GetSunPos(time.GetTT()).IsEmpty(),
+                "Satellite retained JPL instance rejects query after close");
     error.clear();
     const bool reopened=InitSatelliteToolKit(root,error);
     ok &= Check(reopened,"Satellite data reopen");
+    if(reopened)
+        ok &= Check(retainedJpl->GetSunPos(time.GetTT()).Size()==3,
+                    "Satellite retained JPL instance recovers after reopen");
     CloseSatelliteToolKit();
     return ok;
 }
+}
+
+std::vector<Satellite_Element> CreatePdopMEOConstellation(const BJTime& epoch)
+{
+    std::vector<Satellite_Element> satellites;
+    Satellite_Element base{};
+    base.elemType=SAT_TWOBODY;
+    base.stKepler.stEpoch=epoch;
+    base.stKepler.dA=26560000.0;
+    base.stKepler.dE=0.001;
+    base.stKepler.dI=55.0*DD2R;
+    for(int i=0;i<24;++i)
+    {
+        Satellite_Element item=base;
+        item.stKepler.dRAAN=D2PI*(i%6)/6.0;
+        item.stKepler.dMA=D2PI*(i/6)/4.0+(i%6)*0.11;
+        satellites.push_back(item);
+    }
+    return satellites;
 }
 
 int RunRegressionTests(const std::string& dataRoot)
@@ -648,6 +1426,7 @@ int RunRegressionTests(const std::string& dataRoot)
     ok=KeplerRegression() && ok;
     ok=J2KeplerRegression() && ok;
     ok=SatelliteRegression() && ok;
+    ok=ToolkitRegression() && ok;
     ok=DataRegression(dataRoot) && ok;
     if(ok) std::cout << "PASS: TestSTK regression\n";
     return ok ? 0 : 1;

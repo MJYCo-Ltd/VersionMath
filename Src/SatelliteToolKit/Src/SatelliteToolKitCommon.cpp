@@ -1,7 +1,9 @@
 #include <cmath>
 #include <algorithm>
+#include <limits>
 #include <VersionMathCommon.h>
 #include <Math/VecMat.h>
+#include <Math/Sofa/sofa.h>
 #include <Math/YPRAngle.h>
 #include <Satellite/Date.h>
 #include <Satellite/JPLEphemeris.h>
@@ -20,6 +22,11 @@ using namespace Math;
 bool JudgeTimeValid(const BJTime &stStartTime, const BJTime &stEndTime,
                     double& dMJDStart, double& dMJDEnd)
 {
+    if (stStartTime.uHour > 23 || stEndTime.uHour > 23 ||
+        stStartTime.uMinute > 59 || stEndTime.uMinute > 59 ||
+        stStartTime.uSecond > 59 || stEndTime.uSecond > 59 ||
+        stStartTime.uMSecond > 999 || stEndTime.uMSecond > 999)
+        return false;
     CDate dateStart = SatelliteToolKitDetail::ToDate(stStartTime);
     CDate dateEnd = SatelliteToolKitDetail::ToDate(stEndTime);
     if (!dateStart || !dateEnd)
@@ -36,21 +43,10 @@ bool JudgeTimeValid(const BJTime &stStartTime, const BJTime &stEndTime,
     return(true);
 }
 
-/// 判断数据是否有效
-int  JudgeDataTrend(const vector<TimeElev>& vElev,float dMin)
-{
-    return(0);
-}
-
 /// 判断点是与载荷平面相交
 bool JudgeIsInsert(const PV& satECFPV, const Pos& station3DPos, const Pos& satPRY,
                    RotateType eRotate, CVector& vInsert, double& dAngle)
 {
-    if(InsertEarth(satECFPV.stP,station3DPos))
-    {
-        return(false);
-    }
-
     /// 构建卫星本体到全局的转换矩阵
     CVector Pos(satECFPV.stP.dX,satECFPV.stP.dY,satECFPV.stP.dZ);
 
@@ -66,13 +62,19 @@ bool JudgeIsInsert(const PV& satECFPV, const Pos& station3DPos, const Pos& satPR
     double dDot = CVecMat::Dot(vInsert,Center);
 
     /// 如果与面平行
-    if(fabs(dDot) < DF_ZERO || dDot < 0)
+    const double length = vInsert.Length();
+    if (!std::isfinite(length) || length <= 1e-7)
+    {
+        dAngle = std::numeric_limits<double>::quiet_NaN();
+        return false;
+    }
+    dAngle = acos((std::max)(-1.0,(std::min)(1.0,dDot/length)));
+    if(fabs(dDot) < DF_ZERO || dDot < 0 || InsertEarth(satECFPV.stP,station3DPos))
     {
         return(false);
     }
     else
     {
-        dAngle = acos((std::max)(-1.0,(std::min)(1.0,dDot/vInsert.Length())));
         /// 计算与z=1平面相交的点
         double dScale = 1.0 / vInsert.GetZ();
         vInsert *= dScale;
@@ -156,40 +158,73 @@ CMatrix CalSatRoteMatrix(const PV& satPV, const Pos& satPRY, RotateType eRotate)
     return(matRotate*tmpMatrix);
 }
 
-/// 计算太阳高度角
-double CalSolarAltitude(double dMJD,const Pos& gruondStationGeo)
+namespace SatelliteToolKitDetail {
+namespace {
+bool PrepareStationFrame(const Pos& geoRadians, const Pos& positionEcf, StationFrame& out)
 {
-    double dAltitude(-1);
-    /// 初始化JPL星历数据
+    if (!std::isfinite(positionEcf.dX) ||
+        !std::isfinite(positionEcf.dY) || !std::isfinite(positionEcf.dZ))
+        return false;
+    out.position = positionEcf;
+    const CMatrix rotation = GisMath::GLOBAL2LOCAL(geoRadians.dX,geoRadians.dY);
+    for (int i=0; i<3; ++i)
+        for (int j=0; j<3; ++j)
+            out.globalToLocal[i][j] = rotation(i,j);
+    return true;
+}
+}
+bool PrepareStation(const Pos& geoRadians, const Pos& positionEcf, StationFrame& out)
+{
+    if (!std::isfinite(geoRadians.dX) || !std::isfinite(geoRadians.dY) ||
+        !std::isfinite(geoRadians.dZ)) return false;
+    return PrepareStationFrame(geoRadians,positionEcf,out);
+}
+bool PrepareStation(const Pos& geoRadians, StationFrame& out)
+{
+    if (!std::isfinite(geoRadians.dX) || !std::isfinite(geoRadians.dY) ||
+        !std::isfinite(geoRadians.dZ)) return false;
+    Pos position;
+    if (!GisMath::LBH2XYZ(geoRadians.dX,geoRadians.dY,geoRadians.dZ,
+                          position.dX,position.dY,position.dZ)) return false;
+    return PrepareStationFrame(geoRadians,position,out);
+}
+double StationElevation(const StationFrame& station, const Pos& targetEcf, Pos* offset)
+{
+    double global[3] = {targetEcf.dX-station.position.dX,
+                        targetEcf.dY-station.position.dY,
+                        targetEcf.dZ-station.position.dZ};
+    if (offset) *offset = {global[0],global[1],global[2]};
+    double rotation[3][3], local[3];
+    for (int i=0; i<3; ++i)
+        for (int j=0; j<3; ++j)
+            rotation[i][j] = station.globalToLocal[i][j];
+    iauRxp(rotation,global,local);
+    // Preserve CVecMat::AzEl's quotient and zero-direction NaN semantics.
+    return atan(local[2]/sqrt(local[0]*local[0]+local[1]*local[1]));
+}
+double SolarElevation(double dMJD, const StationFrame& station)
+{
+    const double failure = std::numeric_limits<double>::quiet_NaN();
     CJPLEphemeris* pJPL = CJPLEphemeris::GetInstance();
-
-    if(nullptr == pJPL || !pJPL->IsInit())
-    {
-        return(dAltitude);
-    }
-
+    if (!pJPL) return failure;
     CTimeSys timeSys(dMJD);
-    CVector vECISun = pJPL->GetSunPos(timeSys.GetTT());
-
-    CVector vECFSun;
-    CCoorSys::J20002ECF(dMJD,vECISun,vECFSun);
-
-    CVector vStation3D(3);
-    GisMath::LBH2XYZ(gruondStationGeo.dX,gruondStationGeo.dY,gruondStationGeo.dZ,
-                      vStation3D(0),vStation3D(1),vStation3D(2));
-
-    /// 计算太阳相对于地面站位置
-    CVector vGlobal = vECFSun - vStation3D;
-
-    CVector vLocal(3);
-
-    /// 转成局部坐标
-    GisMath::GLOBAL2LOCAL(gruondStationGeo.dX,gruondStationGeo.dY,vGlobal,vLocal);
-
-    double dAzim,dElev;
-    CVecMat::AzEl(vLocal,dAzim,dElev);
-
-    return(dElev);
+    const CVector sun = pJPL->GetSunPos(timeSys.GetTT());
+    if (sun.Size() != 3 || !std::isfinite(sun(0)) || !std::isfinite(sun(1)) ||
+        !std::isfinite(sun(2)) || sun.Length() <= 1e-7) return failure;
+    CVector ecf;
+    if (!CCoorSys::J20002ECF(dMJD,sun,ecf) || ecf.Size() != 3)
+        return failure;
+    return StationElevation(station,Pos{ecf(0),ecf(1),ecf(2)});
+}
+}
+double CalSolarAltitude(double dMJD,const Pos& ground)
+{
+    CJPLEphemeris* ephemeris = CJPLEphemeris::GetInstance();
+    if (!ephemeris || !ephemeris->IsInit()) return -1;
+    SatelliteToolKitDetail::StationFrame station;
+    if (!SatelliteToolKitDetail::PrepareStation(ground,station))
+        return std::numeric_limits<double>::quiet_NaN();
+    return SatelliteToolKitDetail::SolarElevation(dMJD,station);
 }
 
 /// 计算卫星旋转矩阵
@@ -200,6 +235,27 @@ CMatrix CalSatMatrix(const PV &satPV)
 
 CMatrix CalSatMatrix(const CVector& vPV)
 {
+    CMatrix frame;
+    if (!SatelliteBodyFrame(vPV,frame))
+    {
+        frame.Resize(3,3);
+        frame = 0.0;
+    }
+    return frame;
+}
+
+bool SatelliteBodyFrame(const PV& state, CMatrix& frame)
+{
+    return SatelliteBodyFrame(SatelliteToolKitDetail::PVToVector(state),frame);
+}
+
+bool SatelliteBodyFrame(const CVector& vPV, CMatrix& frame, double* speed)
+{
+    if (vPV.Size() != 6)
+        return false;
+    for (int i=0; i<6; ++i)
+        if (!std::isfinite(vPV(i)))
+            return false;
     /// 构建卫星本体到全局的转换矩阵
     CVector Pos(vPV.slice(0,2));
     CVector rZ = -Pos;
@@ -208,42 +264,47 @@ CMatrix CalSatMatrix(const CVector& vPV)
     CVector rY = CVecMat::Cross(rZ , V);
     CVector rX = CVecMat::Cross(rY,rZ);
 
+    const double radius = rZ.Length();
+    const double velocity = V.Length();
+    const double normal = rY.Length();
+    const double xLength = rX.Length();
+    const double relativeMinimum = radius*velocity*1e-12;
+    // Math::Normalize leaves axes of length <=1e-7 untouched. A relative
+    // angular-momentum check also rejects nearly collinear orbital states.
+    if (!std::isfinite(radius) || !std::isfinite(velocity) ||
+        !std::isfinite(normal) || !std::isfinite(xLength) ||
+        !std::isfinite(relativeMinimum) || radius <= 1e-7 || velocity <= 0.0 ||
+        normal <= (std::max)(1e-7,relativeMinimum) || xLength <= 1e-7)
+        return false;
+
     rX.Normalize();
     rY.Normalize();
     rZ.Normalize();
 
-    CMatrix tmpMatrix(3,3);
-    tmpMatrix.SetRow(0,rX);
-    tmpMatrix.SetRow(1,rY);
-    tmpMatrix.SetRow(2,rZ);
-    return(tmpMatrix);
+    frame.Resize(3,3);
+    frame.SetRow(0,rX);
+    frame.SetRow(1,rY);
+    frame.SetRow(2,rZ);
+    if (speed)
+        *speed = velocity;
+    return true;
 }
 
-CMatrix CalRotateMatrix(const Pos &satPRY, RotateType eRotate)
+Math::YPRROTATE SatelliteToolKitDetail::RotationOrder(RotateType rotation)
 {
-    switch (eRotate)
-    {
-    case Rota_PRY:
-    case Rota_YXZ:
-        return(CYPRAngle::CreateMatrix(satPRY.dX,satPRY.dY,satPRY.dZ,PRY));
-    case Rota_PYR:
-    case Rota_YZX:
-        return(CYPRAngle::CreateMatrix(satPRY.dX,satPRY.dY,satPRY.dZ,PYR));
-    case Rota_RYP:
-    case Rota_XZY:
-        return(CYPRAngle::CreateMatrix(satPRY.dX,satPRY.dY,satPRY.dZ,RYP));
-    case Rota_RPY:
-    case Rota_XYZ:
-        return(CYPRAngle::CreateMatrix(satPRY.dX,satPRY.dY,satPRY.dZ,RPY));
-    case Rota_YPR:
-    case Rota_ZYX:
-        return(CYPRAngle::CreateMatrix(satPRY.dX,satPRY.dY,satPRY.dZ,YPR));
-    case Rota_YRP:
-    case Rota_ZXY:
-        return(CYPRAngle::CreateMatrix(satPRY.dX,satPRY.dY,satPRY.dZ,YRP));
+    switch (rotation) {
+    case Rota_PYR: case Rota_YZX: return PYR;
+    case Rota_RYP: case Rota_XZY: return RYP;
+    case Rota_RPY: case Rota_XYZ: return RPY;
+    case Rota_YPR: case Rota_ZYX: return YPR;
+    case Rota_YRP: case Rota_ZXY: return YRP;
+    case Rota_PRY: case Rota_YXZ: default: return PRY;
     }
-	// 默认返回PRY
-	return(CYPRAngle::CreateMatrix(satPRY.dX, satPRY.dY, satPRY.dZ, PRY));
+}
+CMatrix CalRotateMatrix(const Pos& attitude, RotateType rotation)
+{
+    return CYPRAngle::CreateMatrix(attitude.dX,attitude.dY,attitude.dZ,
+                                   SatelliteToolKitDetail::RotationOrder(rotation));
 }
 
 /// 判断载荷和地球是否相交
@@ -263,52 +324,28 @@ bool CanIntersection(const Pos &satPos, const CVector &rDir, const double &dMaxA
     return((dSatSigm + dMaxAngle) >= dSigm);
 }
 
-bool EllipseVisible(const double &dVisibleHAngle, const double &dVisibleVAngle, const double &dAngle, const CVector &vInsert)
+double FieldOfViewMargin(double horizontal, double vertical, double angle,
+                         const CVector& direction, ShapeType shape)
 {
-    /// 如果是圆
-    if(fabs(dVisibleVAngle - dVisibleHAngle) < 1e-10)
-    {
-        if(dVisibleVAngle >= dAngle)
-        {
-            return(true);
-        }
-        else
-        {
-            return (false);
-        }
-    }
-
-    /// 如果是椭圆
-    double dMinAngle = dVisibleVAngle > dVisibleHAngle ? dVisibleHAngle : dVisibleVAngle;
-
-    if(dMinAngle > dAngle)
-    {
-        return(true);
-    }
-    else
-    {
-        double dY= tan(dVisibleVAngle),dX=tan(dVisibleHAngle);
-        dY = dY * dY;
-        dX = dX * dX;
-
-        /// x*x/dX/dX + y*y/dY/dY > 1则在椭圆外
-        double dValue = vInsert.GetX()*vInsert.GetX()/dX + vInsert.GetY() * vInsert.GetY()/dY;
-        return(dValue <= 1);
-    }
+    if (shape == eEllipse && fabs(vertical-horizontal) < 1e-10)
+        return vertical-angle;
+    if ((std::min)(horizontal,vertical) > angle)
+        return (std::min)(horizontal,vertical)-angle;
+    const double x = direction.GetX()/tan(horizontal);
+    const double y = direction.GetY()/tan(vertical);
+    if (shape == eEllipse)
+        return 1.0-x*x-y*y;
+    return (std::min)(1.0-fabs(x),1.0-fabs(y));
 }
 
-bool RectangleVisible(const double &dVisibleHAngle, const double &dVisibleVAngle, const double &dAngle, const CVector &vInsert)
+bool EllipseVisible(const double &horizontal, const double &vertical,
+                    const double &angle, const CVector &direction)
 {
-    double dMinAngle = dVisibleVAngle > dVisibleHAngle ? dVisibleHAngle : dVisibleVAngle;
+    return FieldOfViewMargin(horizontal,vertical,angle,direction,eEllipse) >= 0.0;
+}
 
-    /// 如果最小的角都大于对地的角
-    if(dMinAngle > dAngle)
-    {
-        return(true);
-    }
-    else
-    {
-        double dY= tan(dVisibleVAngle),dX=tan(dVisibleHAngle);
-        return(fabs(vInsert.GetX())<dX&&fabs(vInsert.GetY())<dY);
-    }
+bool RectangleVisible(const double &horizontal, const double &vertical,
+                      const double &angle, const CVector &direction)
+{
+    return FieldOfViewMargin(horizontal,vertical,angle,direction,eRectangle) > 0.0;
 }

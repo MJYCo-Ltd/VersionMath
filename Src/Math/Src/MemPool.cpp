@@ -1,134 +1,140 @@
 ﻿#include <cstdlib>
 #include <Math/MemPool.h>
 #include "Inc/tlsf.h"
-static const unsigned int unDefaultSize=300*1024*1024;
-/// 获取单例
-CMemPool *CMemPool::GetInstance()
+
+namespace {
+const size_t unDefaultSize = 300 * 1024 * 1024;
+// tlsf.c uses 30 first-level bits and rounds search sizes to 32 second-level bins.
+const size_t maxPoolSize = (size_t(1) << 30) - 1;
+const size_t maxAllocationSize = (size_t(1) << 30) - (size_t(1) << 24) - 16;
+// Protected by the singleton's mutex; kept outside the exported class for ABI stability.
+size_t activeAllocations = 0;
+bool releasePending = false;
+
+bool InitSizeLocked(size_t nBytesSize, size_t& m_nBytesSize, size_t& m_nTotalSize,
+                    void*& m_pFirstBuffer, std::list<void*>& m_listBuffer)
 {
-    static CMemPool s_memPool;
-    return(&s_memPool);
-}
-
-/// 初始化空间大小
-bool CMemPool::InitSize(size_t nBytesSize)
-{
-    if(0 == nBytesSize)
-    {
-        return(false);
-    }
-
-
-    m_mtxMemPool.lock();
-    if(nBytesSize > m_nBytesSize)
-    {
+    if (!nBytesSize || nBytesSize > maxPoolSize)
+        return false;
+    if (nBytesSize > m_nBytesSize)
         m_nBytesSize = nBytesSize;
-    }
-
-    if(nullptr != m_pFirstBuffer)
+    if (!m_pFirstBuffer)
     {
-        if(m_nTotalSize > nBytesSize)
-        {
-            m_mtxMemPool.unlock();
-            return(true);
-        }
-        else
-        {
-            /// 如果总空间大小小于期望的空间大小
-            while(m_nTotalSize < nBytesSize)
-            {
-                void* pNewArea = malloc(m_nBytesSize);
-                m_nTotalSize += m_nBytesSize;
-                m_listBuffer.push_back(pNewArea);
-                add_new_area(pNewArea,m_nBytesSize,m_pFirstBuffer);
-            }
-        }
-    }
-    else
-    {
-        /// 开辟空间
         m_pFirstBuffer = malloc(m_nBytesSize);
-        if( nullptr ==m_pFirstBuffer || size_t(-1) == init_memory_pool(m_nBytesSize,m_pFirstBuffer))
+        if (!m_pFirstBuffer || size_t(-1) == init_memory_pool(m_nBytesSize, m_pFirstBuffer))
         {
             free(m_pFirstBuffer);
             m_pFirstBuffer = nullptr;
-            m_mtxMemPool.unlock();
-            return(false);
+            return false;
         }
         m_nTotalSize = m_nBytesSize;
     }
-    m_mtxMemPool.unlock();
-
-    return(true);
+    while (m_nTotalSize < nBytesSize)
+    {
+        void* area = malloc(m_nBytesSize);
+        if (!area)
+            return false;
+        m_listBuffer.push_back(area);
+        add_new_area(area, m_nBytesSize, m_pFirstBuffer);
+        m_nTotalSize += m_nBytesSize;
+    }
+    return true;
 }
 
-/// 释放空间
+void ReleaseBuffers(void*& first, std::list<void*>& buffers, size_t& total)
+{
+    if (first)
+    {
+        destroy_memory_pool(first);
+        free(first);
+        first = nullptr;
+        for (void* buffer : buffers)
+            free(buffer);
+        buffers.clear();
+    }
+    total = 0;
+    releasePending = false;
+}
+}
+
+CMemPool *CMemPool::GetInstance()
+{
+    static CMemPool pool;
+    return &pool;
+}
+
+bool CMemPool::InitSize(size_t nBytesSize)
+{
+    std::lock_guard<std::mutex> lock(m_mtxMemPool);
+    return InitSizeLocked(nBytesSize, m_nBytesSize, m_nTotalSize, m_pFirstBuffer, m_listBuffer);
+}
+
 void CMemPool::Release()
 {
-    if(nullptr != m_pFirstBuffer)
-    {
-        destroy_memory_pool(m_pFirstBuffer);
-        free(m_pFirstBuffer);
-        m_pFirstBuffer = nullptr;
-
-        for(auto one : m_listBuffer)
-        {
-            free(one);
-        }
-
-        m_listBuffer.clear();
-    }
+    std::lock_guard<std::mutex> lock(m_mtxMemPool);
+    // Vectors and matrices may outlive an explicit Release request.
+    if (activeAllocations)
+        releasePending = true;
+    else
+        ReleaseBuffers(m_pFirstBuffer, m_listBuffer, m_nTotalSize);
 }
 
 CMemPool::~CMemPool()
 {
-    Release();
+    std::lock_guard<std::mutex> lock(m_mtxMemPool);
+    ReleaseBuffers(m_pFirstBuffer, m_listBuffer, m_nTotalSize);
 }
 
 template<typename T>
 T *CMemPool::Create(size_t nSize)
 {
-    if(nullptr == m_pFirstBuffer)
+    if (nSize > maxAllocationSize / sizeof(T))
+        return nullptr;
+    std::lock_guard<std::mutex> lock(m_mtxMemPool);
+    if (!m_pFirstBuffer && !InitSizeLocked(unDefaultSize, m_nBytesSize, m_nTotalSize, m_pFirstBuffer, m_listBuffer))
+        return nullptr;
+
+    const size_t bytes = sizeof(T) * nSize;
+    T* result = static_cast<T*>(malloc_ex(bytes, m_pFirstBuffer));
+    if (!result)
     {
-        InitSize(unDefaultSize);
-        if(nullptr == m_pFirstBuffer)
+        // Match tlsf.c's ROUNDUP_SIZE and MAPPING_SEARCH before sizing a new area.
+        const size_t alignment = 2 * sizeof(void*);
+        size_t payload = (bytes + alignment - 1) & ~(alignment - 1);
+        if (payload >= 128)
         {
-            return(nullptr);
+            size_t step = 4;
+            for (size_t boundary = 128; payload >= 2 * boundary; boundary *= 2)
+                step *= 2;
+            payload = (payload + step - 1) & ~(step - 1);
         }
+        // process_area consumes three 2-pointer headers plus its 2-pointer area_info.
+        const size_t requiredArea = payload + 8 * sizeof(void*);
+        const size_t areaSize = m_nBytesSize > requiredArea ? m_nBytesSize : requiredArea;
+        void* area = malloc(areaSize);
+        if (!area)
+            return nullptr;
+        m_listBuffer.push_back(area);
+        add_new_area(area, areaSize, m_pFirstBuffer);
+        m_nTotalSize += areaSize;
+        result = static_cast<T*>(malloc_ex(bytes, m_pFirstBuffer));
     }
-
-    m_mtxMemPool.lock();
-    /// 尝试开辟空间
-    T* pT = (T*)tlsf_malloc(sizeof(T)* nSize);
-
-    while(nullptr == pT)
-    {
-        /// 开辟新的空间
-        void* pNewArea = malloc(m_nBytesSize);
-        if(nullptr != pNewArea)
-        {
-            m_nTotalSize += m_nBytesSize;
-            m_listBuffer.push_back(pNewArea);
-            add_new_area(pNewArea,m_nBytesSize,m_pFirstBuffer);
-            pT = (T*)tlsf_malloc(sizeof(T)* nSize);
-        }
-        else /// 开辟空间失败则跳出循环
-        {
-            break;
-        }
-    }
-    m_mtxMemPool.unlock();
-
-    return(pT);
+    if (result)
+        ++activeAllocations;
+    return result;
 }
 
 void CMemPool::Remove(void *pT)
 {
-    if(pT != nullptr && m_pFirstBuffer != nullptr)
-    {
-        m_mtxMemPool.lock();
-        tlsf_free(pT);
-        m_mtxMemPool.unlock();
-    }
+    if (!pT)
+        return;
+    std::lock_guard<std::mutex> lock(m_mtxMemPool);
+    if (!m_pFirstBuffer)
+        return;
+    free_ex(pT, m_pFirstBuffer);
+    --activeAllocations;
+    if (!activeAllocations && releasePending)
+        ReleaseBuffers(m_pFirstBuffer, m_listBuffer, m_nTotalSize);
 }
 
 template double* CMemPool::Create<double>(size_t nSize);

@@ -1,3 +1,4 @@
+#include <mutex>
 #include <Math/Vector.h>
 #include <Math/MathCommonAlgorithm.h>
 #include <GisMath/GisMath.h>
@@ -57,6 +58,9 @@ double CAtmosphere::GetDensity(const double &dMJD, const CVector &rSat, const CV
         return(Density_HP(rSun,rSat));
     case NRLMSISE2000:
     {
+        // The upstream model also owns mutable file-static workspace.
+        static std::mutex modelMutex;
+        std::lock_guard<std::mutex> lock(modelMutex);
         static nrlmsise_flags flag={{1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1}};
         static nrlmsise_input input;
         static nrlmsise_output output;

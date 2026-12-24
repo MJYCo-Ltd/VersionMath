@@ -4,8 +4,7 @@
 /*****************************************
   作用：本文件负责读取DExxx 文件，并解析文件内容，
        进行坐标运算
-  注意：此类是非线程安全的，在多线程中使用需要对变量
-       进行加锁保护，否则运算结果不能保证
+  注意：初始化、关闭和查询由内部同步；Realse 关闭数据但保留单例。
   结构：采用单例设计模式进行设计
 数据获取：地址：ftp://ssd.jpl.nasa.gov/；如果地址不可达
         则搜索"JPL星历表"关键字
@@ -51,7 +50,7 @@ public:
     static CJPLEphemeris* GetInstance();
 
     /**
-     * @brief 释放单例占用的空间
+     * @brief 关闭星历数据，保留单例，可再次 Init
      */
     static void Realse();
 
@@ -66,7 +65,7 @@ public:
      * @brief 查看星历表是否初始化
      * @return
      */
-    inline bool IsInit()const {return (m_bInit);}
+    bool IsInit()const;
 
     /**
      * @brief 获取太阳在以地球为原点的坐标系下的位置
@@ -96,7 +95,7 @@ public:
      * @brief 获取地球到太阳的平均距离
      * @return [m]
      */
-    double GetAu(){return(m_dAu);}
+    double GetAu();
 
 private:
     /// 构造函数

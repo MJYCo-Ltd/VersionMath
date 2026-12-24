@@ -11,6 +11,38 @@
 #include "../Inc/SatelliteToolKitCommon.h"
 #include "../Inc/OrbitSampling.h"
 
+namespace {
+
+Kepler InsertOrbit(const Math::CVector& vECI, double dAngle, const BJTime& stEpoch)
+{
+    Kepler tmpKepler{};
+    if (vECI.Size() != 6 || !std::isfinite(dAngle))
+        return tmpKepler;
+    Math::CMatrix frame;
+    double dVelocityLength;
+    if (!SatelliteBodyFrame(vECI,frame,&dVelocityLength))
+        return tmpKepler;
+
+    Math::CVector vLocal = Math::CVector(1,0,0) * Math::CVecMat::R_z(dAngle);
+    Math::CVector vGlobal = vLocal * frame;
+    vGlobal.Normalize();
+    Math::CVector vNewV = dVelocityLength * vGlobal;
+    Math::CVector vAdjustedECI(vECI);
+    vAdjustedECI(3) = vNewV(0);
+    vAdjustedECI(4) = vNewV(1);
+    vAdjustedECI(5) = vNewV(2);
+
+    const Math::CVector vKepler = Satellite::CKepler::ClassicalElements(GM_Earth, vAdjustedECI);
+    if (vKepler.Size() != 6)
+        return tmpKepler;
+    for (int i = 0; i < 6; ++i)
+        if (!std::isfinite(vKepler(i)))
+            return tmpKepler;
+    return SatelliteToolKitDetail::VectorToKepler(vKepler, stEpoch);
+}
+
+}
+
 /// 计算姿态
 bool CalPRY(const PV& satPV,const Pos& rPos,RotateType eRoteType,Pos& satPRY)
 {
@@ -36,34 +68,7 @@ bool CalPRY(const PV& satPV,const Pos& rPos,RotateType eRoteType,Pos& satPRY)
     CMatrix rotateMatrix = quatation.GetMatrix();
 
     YPR_Rotate tmpRotate;
-    switch (eRoteType)
-    {
-    case Rota_PRY:
-    case Rota_YXZ:
-        CYPRAngle::CalTransform(rotateMatrix,PRY,tmpRotate);
-        break;
-    case Rota_PYR:
-    case Rota_YZX:
-        CYPRAngle::CalTransform(rotateMatrix,PYR,tmpRotate);
-        break;
-    case Rota_RYP:
-    case Rota_XZY:
-        CYPRAngle::CalTransform(rotateMatrix,RYP,tmpRotate);
-        break;
-    case Rota_RPY:
-    case Rota_XYZ:
-        CYPRAngle::CalTransform(rotateMatrix,RPY,tmpRotate);
-        break;
-    case Rota_YPR:
-    case Rota_ZYX:
-        CYPRAngle::CalTransform(rotateMatrix,YPR,tmpRotate);
-        break;
-    case Rota_YRP:
-    case Rota_ZXY:
-        CYPRAngle::CalTransform(rotateMatrix,YRP,tmpRotate);
-        break;
-
-    }
+    CYPRAngle::CalTransform(rotateMatrix,SatelliteToolKitDetail::RotationOrder(eRoteType),tmpRotate);
 
     satPRY.dX = tmpRotate.dX;
     satPRY.dY = tmpRotate.dY;
@@ -75,21 +80,13 @@ bool CalPRY(const PV& satPV,const Pos& rPos,RotateType eRoteType,Pos& satPRY)
 /// 计算相交时刻的卫星轨道
 Kepler InsertOribit(const Satellite_Element& originOribit,double dAngle,const BJTime& stInsertTime)
 {
-    Kepler tmpKepler{};
     Math::CVector vECI;
     if (!SatelliteToolKitDetail::J2000State(originOribit,stInsertTime,vECI))
-        return tmpKepler;
-    Math::CVector vLocal = Math::CVector(1,0,0) * Math::CVecMat::R_z(dAngle);
-    /// 计算位置
-    Math::CVector vGlobal = vLocal * CalSatMatrix(vECI);
-    vGlobal.Normalize();
-    Math::CVector vNewV = vECI.slice(3,5).Length() * vGlobal;
-    vECI(3) = vNewV(0);
-    vECI(4) = vNewV(1);
-    vECI(5) = vNewV(2);
+        return {};
+    return InsertOrbit(vECI,dAngle,stInsertTime);
+}
 
-    CVector vKepler = Satellite::CKepler::ClassicalElements(GM_Earth, vECI);
-    if (vKepler.Size() != 6)
-        return tmpKepler;
-    return SatelliteToolKitDetail::VectorToKepler(vKepler,stInsertTime);
+Kepler InsertOribit(const PV& rPV, double dAngle)
+{
+    return InsertOrbit(SatelliteToolKitDetail::PVToVector(rPV),dAngle,BJTime{});
 }

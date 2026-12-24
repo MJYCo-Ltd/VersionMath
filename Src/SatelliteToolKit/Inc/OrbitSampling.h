@@ -3,9 +3,27 @@
 
 #include <Math/Vector.h>
 #include <Satellite/Date.h>
+#include <Satellite/Kepler.h>
+#include <memory>
+#include <cstddef>
 #include <SatelliteToolKit/SatelliteToolKit_TypeDef.h>
 
 namespace SatelliteToolKitDetail {
+
+struct MillisecondGrid {
+    double startMjd, endMjd;
+    long long durationMs;
+    unsigned int stepMs;
+    size_t count;
+    double Elapsed(size_t index) const {
+        return (index == count-1 ? durationMs : static_cast<long long>(index)*stepMs)/1000.0;
+    }
+    double Mjd(size_t index) const;
+};
+bool PrepareGrid(const BJTime& start, const BJTime& end, unsigned int stepMs,
+                 MillisecondGrid& grid);
+bool PrepareTwoBody(const Kepler& elements, double startMjd, double& beginSeconds,
+                    std::unique_ptr<Satellite::CKepler>& orbit);
 
 inline Aerospace::CDate ToDate(const BJTime& value)
 {

@@ -10,15 +10,15 @@
 | --- | --- | --- |
 | 外部数据初始化与释放 | `InitSatelliteToolKit`、`CloseSatelliteToolKit` | [SatelliteToolKit_Init.cpp](Src/SatelliteToolKit_Init.cpp) |
 | 轨道采样、星座与附近轨道 | `TwoBody`、`SGP4`、`CreateConstellatory`、`CreateConstellatoryBase`、`CallDeribs` | [SatelliteToolKit_Oribit.cpp](Src/SatelliteToolKit_Oribit.cpp) |
-| 地面过境与太阳高度角 | `VisiblePeriod`、`CalSolarAltitude`、`SolarAltitude` | [SatelliteToolKit_Period.cpp](Src/SatelliteToolKit_Period.cpp) |
+| 时段搜索与太阳高度角 | 两种 `VisiblePeriod`、`SolarAltitude`、`CalSolarAltitude`、以 `SatellitePos` 为输入的 `IntersectCircle` 和 `IntersectRectangle` | [SatelliteToolKit_Period.cpp](Src/SatelliteToolKit_Period.cpp) |
 | 单时刻可见性 | `IsVisible`、`EllipseVisible`、`RectangleVisible` | [SatelliteToolKit_Visible.cpp](Src/SatelliteToolKit_Visible.cpp) |
-| 载荷交地边界 | `Intersect`、`IntersectCircle`、`IntersectRectangle` | [SatelliteToolKit_Intersect.cpp](Src/SatelliteToolKit_Intersect.cpp) |
+| 单时刻载荷交地边界 | `Intersect`、以 `PV` 为输入的 `IntersectCircle` 和 `IntersectRectangle` | [SatelliteToolKit_Intersect.cpp](Src/SatelliteToolKit_Intersect.cpp) |
 | 指向姿态与相交轨道 | `CalPRY`、`InsertOribit` | [SatelliteToolKit_Rotate.cpp](Src/SatelliteToolKit_Rotate.cpp) |
 | 站星夹角 | `Cal2SatGroundAngle`、`CalSat2GroundAngle` | [SatelliteToolKit_Angle.cpp](Src/SatelliteToolKit_Angle.cpp) |
 | 定位几何 | `CalPDOP` | [SatelliteToolKit_Positioning.cpp](Src/SatelliteToolKit_Positioning.cpp) |
 | 本体坐标与遮挡 | `CalSatMatrix`、`InsertEarth`、`InsertEllipseEarth` | [SatelliteToolKitCommon.cpp](Src/SatelliteToolKitCommon.cpp) |
 
-[OrbitSampling.h](Inc/OrbitSampling.h) 是内部的时间、PV 和六根数字段转换入口，声明毫秒二体采样和按历元取得 J2000 状态的共用函数。[SatelliteToolKitCommon.h](Inc/SatelliteToolKitCommon.h) 声明姿态组合、时间检查和视场判定等内部能力。扩展现有任务计算时，先复用这两处。
+[OrbitSampling.h](Inc/OrbitSampling.h) 集中定义毫秒时间网格、二体传播器初始化以及时间、PV 和六根数字段转换。[SatelliteToolKitCommon.h](Inc/SatelliteToolKitCommon.h) 汇集地面站位置和站心旋转、姿态组合、时间检查、射线交地与视场判定。扩展现有任务计算时，先复用这两处。
 
 ## 输入与数据流
 
@@ -34,7 +34,7 @@
 
 轨道计算由 Satellite 的 `CKepler` 或 `CSGP4` 完成，`CCoorSys` 负责坐标系转换。GisMath 根据当前生效的椭球完成经纬高转换和射线求交，Math 提供向量、矩阵与旋转运算。本模块组织这些结果，写入 `SatellitePos` 或 `Period`。
 
-`SatellitePos` 的 `vTimes`、`vJ2000`、`vECF`、`vLLA` 按相同下标对应同一时刻。`Period` 保存起止日历、持续秒数及该段的地面边界点。
+`SatellitePos` 的 `vTimes`、`vJ2000`、`vECF`、`vLLA` 按相同下标对应同一时刻。`Period` 保存起止日历和持续秒数。只有地面站版 `VisiblePeriod` 填写 `vLLa`，其余时段接口将它留空。
 
 ### 轨道采样
 
@@ -46,19 +46,57 @@
 
 起点和终点各保留一次，起止重合时只有一个样本，末段不足一步仍包含终点。`uStepMs` 始终记录毫秒。零步长、换算溢出、非法时间、传播或转换失败返回 `false` 并清空结果，失败样本不会沿用上次输出。
 
-`CalPDOP` 将秒步长四舍五入为毫秒，让所有卫星使用相同网格。它读取各星的 ECF 样本，筛选仰角高于 5° 的卫星，以视线方向组成矩阵求 PDOP。空输入、不支持的类型、传播失败或矩阵求逆返回空结果时，整个调用返回空数组。无可见星的时刻写 0。实现没有单独检查至少四颗可见星，退化几何下的数值仍需调用方判断。
+### PDOP 计算与并行控制
 
-### 可见性与载荷几何
+`CalPDOP` 将秒步长四舍五入为毫秒，复用轨道采样的时间网格。整批只准备一次地面站。每个时刻按需构造一次 TEME→ECF 和一次 J2000→ECF 旋转，逐星传播并只旋转位置。仰角严格高于 5° 的卫星按输入顺序贡献一行视线数据，直接累加到 4×4 的 `AᵀA`，再调用 Math 的 `CVecMat::Inv`。不再存储各星的完整轨迹及经纬高数组。
+
+结果按时间升序写入固定索引。无可见星的时刻写 0。空输入、非有限站点、不支持的类型、传播失败或矩阵求逆返回空结果时，整次调用返回空数组。沿用原有退化几何处理，不额外规定至少四颗可见星；使用结果时仍需关注可见星数及几何条件。
+
+| 条件 | 执行方式 |
+| --- | --- |
+| 默认 | 按可用硬件线程数选择，最多 4 个工作任务 |
+| 环境变量 `VERSIONMATH_THREADS=1` | 强制串行，适合外层已有并行调度的应用 |
+| `VERSIONMATH_THREADS=2` 至 `8` | 设置单次计算的任务上限，未设置或值无效时采用默认值 |
+| 少于 32 个时刻、少于 2 颗卫星，或卫星数与时刻数的乘积低于 1024 | 直接串行 |
+| 同一库已有一批 PDOP 在并行执行 | 其他调用在各自调用线程内串行计算，无需等待上一批结束 |
+
+并行时各任务处理互不重叠的连续时间段，独立持有二体传播器与临时矩阵，共享只读站点和已解析的 TLE。执行库可延后执行任务，任务数不等于进程线程数。函数在工作结束后才返回。环境变量按调用读取，请在启动并发任务前设置，勿与计算同时修改进程环境。
+
+自动并行限定在 `CalPDOP`。`TwoBody`、`SGP4` 的完整轨迹输出仍逐时刻生成，时段搜索依次处理相邻边界。`CallDeribs` 使用每次调用独立的随机引擎，按原顺序累计位置偏移。不要将有前后状态依赖的循环直接分段。基准用法见 [TestSTK](../TestSTK/README.md)。
+
+### 地面站、姿态与交地
+
+`PrepareStation` 通过 GisMath 准备站点的地固位置及东、北、天旋转矩阵，`StationElevation` 供站星可见性、两种夹角、太阳高度和 PDOP 共用。批量夹角和太阳时段查询在调用内复用站点，两个夹角入口在共同的地固系中用 SOFA `iauSepp` 求夹角。六组旋转顺序别名统一由 `RotationOrder` 映射。视场边界与地面站过境足迹共用 `GroundIntersection`，各自保留原有未命中处理。
+
+### 从轨迹或太阳高度角求时段
+
+按问题选择入口，尤其要区分两个同名重载的返回值。传入 `PV` 时求某一时刻的地面边界，传入 `SatellitePos` 时求指定地点位于视场内的时段。
+
+| 要计算的时段 | 入口和输入 | 如何判定 |
+| --- | --- | --- |
+| 观测星能看见目标星 | `VisiblePeriod(eye, target, angle)`，两条轨迹各提供 `vTimes` 和 `vJ2000` | 取两条轨迹共同覆盖的时段，在两组时刻的并集上分段。星间连线须无遮挡，且离轴角小于圆锥半角。 |
+| 圆形或矩形视场经过地面点 | `IntersectCircle(track, ground, angle)` 或 `IntersectRectangle(track, ground, horizontal, vertical)`，轨迹提供 `vTimes` 和 `vECF` | 将站点经纬高转换为地固位置。载荷按零姿态朝向地心，分别复用圆形或矩形单时刻判定。 |
+| 太阳高度角在上下限内 | `SolarAltitude(start, end, min, max, ground)`，先用 `InitSatelliteToolKit` 加载星历 | 使用 `CalSolarAltitude` 求站点太阳高度角，范围包括上下限。要求 `0 ≤ min < max ≤ π/2`。若正午高度超过上限，上午和下午可各得到一段。 |
+
+这四个入口的起止日历均为**北京时间**。地面点用经度、纬度、高度，单位依次为弧度、弧度、米。经度范围为 `[-π, π]`，纬度范围为 `[-π/2, π/2]`。载荷半角用弧度，范围为 `(0, π/2)`。没有符合条件的时段、输入无效或计算失败均返回空数组。
+
+轨迹的 `vTimes` 必须是严格递增的 UTC MJD，且数量与所用状态数组相同。各段按真实时刻线性插值位置和速度，不用 `uStepMs` 推算末段，也不在样本区间外推算。两颗卫星的步长和起点可以不同。
+
+[时段搜索](Src/SatelliteToolKit_Period.cpp)复用相邻区间的公共端点，检查中点和可能的内部极值。太阳高度角还分别检查上下限的穿越。这四个入口与地面站版共用二分和区间合并。二分容差为 1 毫秒，四个入口取最终区间中点并合并间隔不超过 1 毫秒的时段，地面站版取可见侧端点并只合并重叠或相接的时段。轨迹精度仍取决于输入样本的间隔和质量。只有一个有效时刻且条件满足时，结果保留一个持续时间为零的时段。
+
+### 地面站过境与载荷几何
 
 地面站版 `VisiblePeriod` 自行进行 TLE 传播，按轨道周期选择粗采样间隔。粗扫、最近点搜索和进出边界二分共用 `JudgeIsInsert`，由它完成球形遮挡、本体姿态和离轴夹角计算，再按椭圆或矩形视场判定。最近点搜索补充短于粗步长的过境，最终合并重叠或相接的区间，不按持续时间删除短段。
 
 每段的 `Period.vLLa` 有四个点。起始时刻对应下标 0、3，结束时刻对应下标 1、2。每个时刻沿垂直视场两侧各发出一条射线，用 GisMath 求椭球交点。求交或经纬高转换失败时，对应元素保留初始值。四个点只描述起止两端的足迹，完整的单时刻椭圆边界可参考下文的 `IntersectCircle`。
 
-`CalSatMatrix` 以指向地心的方向为本体 Z 轴，按位置与速度的叉积建立其余两轴。矩阵左乘全局向量得到本体分量，局部方向右乘矩阵回到全局。载荷姿态通过内部 `CalRotateMatrix` 和 `CalSatRoteMatrix` 组合，旋转顺序由 `RotateType` 决定。
+`CalSatMatrix` 以指向地心的方向为本体 Z 轴，按位置与速度的叉积建立其余两轴。矩阵左乘全局向量得到本体分量，局部方向右乘矩阵回到全局。载荷姿态通过内部 `CalRotateMatrix` 和 `CalSatRoteMatrix` 组合，旋转顺序由 `RotateType` 决定。可见性、交地和相交轨道共用 `SatelliteBodyFrame` 构造坐标轴，观测星的位置与速度须有限、非零且不共线。
 
-`IsVisible(Pos, Pos, angle)` 依次接收卫星和站点的地固位置，仰角严格大于阈值时返回 `true`。星间 `IsVisible(PV, PV, angle)` 先复用 `InsertEllipseEarth` 检查两星之间的线段遮挡，再判断观测星本体坐标中的圆锥夹角。`InsertEarth` 保留独立的球形近似，两者不能随意互换。
+`IsVisible(Pos, Pos, angle)` 依次接收卫星和站点的地固位置，仰角严格大于阈值时返回 `true`。星间 `IsVisible(PV, PV, angle)` 和星间时段搜索共用 `EvaluateSatelliteVisibility`，同时检查本体坐标中的圆锥夹角和 `InsertEllipseEarth` 判断的线段遮挡。地面点的视场判断采用 `InsertEarth` 的球形近似。
 
-`Intersect` 实际接收局部方向向量列表，依次旋转、求交并返回经纬高。`IntersectCircle(PV, ...)` 在 `z=1` 平面按水平、垂直半角生成椭圆边界，每隔 1° 取一个方向，再调用 `Intersect`。该链路尚未逐项处理射线求交失败，不宜将任意非空输出视为有效完整边界。
+- `Intersect` 接收载荷坐标系的方向向量列表，逐条旋转后与当前椭球求交。任一射线未命中或坐标转换失败时整组返回空数组，避免连接缺失的边界。
+- `IntersectCircle(PV, ...)` 在 `z=1` 平面每隔 1° 取一个方向。水平和垂直分量分别按余弦和正弦采样，两个半角不同时形成椭圆。此入口要求整个采样边界都能投到地面。
+- `IntersectRectangle(PV, ...)` 将当前椭球缩放到单位球，在地平圈所在平面用四个视场边界裁剪可见区域。完整落地时保留四个角和沿边采样点，部分越过地平线时保留相应地平弧，整个地球都在视场内时返回可见地平圈。输出沿边界排列，首点不重复。无交区或卫星状态退化时返回空数组。
 
 `CalPRY` 根据卫星位置、速度和目标位置求指向姿态。它先用 `InsertEarth` 排除受遮挡的目标，再把视线转到本体系，用四元数求出从本体 Z 轴指向目标的旋转，并按所选轴序分解为姿态角。
 
@@ -67,6 +105,8 @@
 `CreateConstellatory` 由轨道面数量、每面卫星数和相位因子算出间隔，再调用 `CreateConstellatoryBase`。后者逐面调整升交点赤经，逐星调整平近点角，按模板类型输出。TLE 模板使用平均根数，PV 模板先反算瞬时根数。生成 TLE 时检查转换结果并成对写入两行。调用方应提供正的轨道面数量和每面卫星数。
 
 `CallDeribs` 和 `InsertOribit(Satellite_Element, ...)` 共用 `J2000State`，按各自模型与历元取得状态后调整速度方向并反算根数。前者还会在上一次位置的基础上随机增加偏移。失败分别返回空数组或零初始化的 `Kepler`。
+
+两个 `InsertOribit` 重载共用交点处的速度调整和根数反算。已知 J2000 瞬时状态可直接调用 `InsertOribit(pv, angle)`，保持交点位置和速度大小，按给定弧度角从本体 X 轴在本体 XY 平面内确定新速度方向。PV 不含时间，返回的 `stEpoch` 全为零。需要附带历元时用 `Satellite_Element` 重载并传入相交时刻。无效状态返回 `Kepler{}`。
 
 ## 单位、时间与错误约定
 
@@ -79,28 +119,21 @@
 | 根数、姿态、视场与夹角结果 | 弧度，视场参数为半角 |
 | `SatellitePos.vLLA`、交地区域和过境足迹 | 经度、纬度用度，高度用米 |
 | 地面站版 `VisiblePeriod` | 站点经纬度输入为度，实际按椭球面高度 0 米计算 |
-| 该 `VisiblePeriod` 的 `Period` | 起止 `BJTime` 字段历史上存放 UTC 日历，持续时间为秒 |
+| 地面站版 `VisiblePeriod` 输出 | 起止 `BJTime` 字段历史上存放 UTC 日历，持续时间为秒 |
+| 星间 `VisiblePeriod`、两个载荷过点接口及 `SolarAltitude` 输出 | 起止 `BJTime` 字段存放北京时间，持续时间为秒 |
 | `CalPDOP` 地面站 | 度、度、米 |
 | `CalSolarAltitude`、`SolarAltitude`、两种站星夹角入口的地理位置 | 弧度、弧度、米 |
 
-不要仅按 `Pos` 或 `BJTime` 的类型名称推断单位与时区。尤其不能把 `VisiblePeriod` 返回的 UTC 日历直接作为北京时间重新输入。夹角函数在目标未同时高于地平线时写 `-1`，双星样本数不等时返回空数组。`CalSolarAltitude` 在 JPL 尚未初始化时返回 `-1`。这个数也可能是有效的弧度值，调用前需先检查初始化结果。可见弧段接口的空数组既可能表示没有过境，也可能表示输入或传播失败，目前没有独立错误码。
+不要仅按 `Pos` 或 `BJTime` 的类型名称推断单位与时区。尤其不能把地面站版 `VisiblePeriod` 返回的 UTC 日历直接作为北京时间重新输入。夹角函数在目标未同时高于地平线时写 `-1`，双星样本数不等时返回空数组。`CalSolarAltitude` 在 JPL 尚未初始化时返回 `-1`。这个数也可能是有效的弧度值，调用前需先检查初始化结果。已初始化但星历越界时返回非有限值，`SolarAltitude` 会放弃本次查询的全部时段。可见弧段接口的空数组既可能表示没有过境，也可能表示输入或传播失败，目前没有独立错误码。
 
 ## 初始化与关闭的实际边界
 
 `InitSatelliteToolKit(path, error)` 依次加载 `path/Data/STKData/finals2000A.data` 和 `path/Data/STKData/ephem`，分别供 IERS 地球定向修正和 JPL 星历使用。已经初始化的单例会复用，传入新目录不会自动切换数据。失败会写入错误信息，前一项已经成功加载的数据不会自动回滚。
 
-`CloseSatelliteToolKit` 仅释放已初始化的 JPL 星历，不释放 IERS，也不重置 GisMath 的椭球。椭球由 `GisMath::InitGis` 管理。二体和 TLE 传播本身不依赖 JPL，未加载 IERS 时坐标转换使用 Satellite 的零修正回退。涉及太阳和精确地固转换时，应按[验证说明](../Readme.txt)准备外部数据。
+`InitSatelliteToolKit` 和 `CloseSatelliteToolKit` 互斥。`CloseSatelliteToolKit` 仅关闭 JPL 星历，不释放 IERS，也不重置 GisMath 的椭球。二体和 TLE 传播本身不依赖 JPL，未加载 IERS 时坐标转换使用 Satellite 的零修正回退。涉及太阳和精确地固转换时，应按[验证说明](../Readme.txt)准备外部数据。一次任务涉及多次查询，若要求整段采用同一份外部数据和椭球，请在任务之间切换。同步范围见 [Satellite](../Satellite/README.md) 和 [GisMath](../GisMath/README.md)。
 
-## 尚未完成的入口
+## 对外接口与验证
 
-公开头中的声明不等于已有完整功能，当前代码有以下边界。
-
-| 入口 | 实际状态 |
-| --- | --- |
-| `SolarAltitude` | 采集太阳高度角后调用占位的 `JudgeDataTrend`，始终返回空时段数组 |
-| `VisiblePeriod(SatellitePos, SatellitePos, ...)` | 函数体直接返回空数组 |
-| `IntersectRectangle(PV, ...)` | 只做相交可能性预判，未生成区域，始终返回空数组 |
-| `IntersectCircle(SatellitePos, ...)`、`IntersectRectangle(SatellitePos, ...)` | 函数体直接返回空时段数组 |
-| `InsertOribit(const PV&, double)` | 公开头有声明，当前编入的源码没有实现，调用将缺少链接符号 |
+[公开头文件](../../Inc/SatelliteToolKit/SatelliteToolKit.h)中的 32 个函数声明均有对应的 DLL 导出。旧版缺少 `InsertOribit(const PV&, double)` 的链接符号。使用这一重载时需要更新工具包的导入库和 DLL。使用太阳高度角时段时也需要配套更新 Satellite，以便识别星历越界。
 
 运行样例与回归入口见 [TestSTK](../TestSTK/README.md)。本页描述当前实现和调用边界，具体验证环境与已执行结果以[开发与验证](../Readme.txt)为准。

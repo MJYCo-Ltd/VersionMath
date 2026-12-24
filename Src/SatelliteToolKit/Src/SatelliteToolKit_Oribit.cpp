@@ -2,6 +2,7 @@
 #include <cmath>
 #include <limits>
 #include <utility>
+#include <random>
 #include <Math/VecMat.h>
 #include <GisMath/GisMath.h>
 #include <Satellite/Date.h>
@@ -25,37 +26,26 @@ bool SampleOrbit(BJTime start, BJTime end, unsigned int stepMs,
                  SatellitePos& output, Propagate propagate)
 {
     output = SatellitePos{};
-    double mjdStart, mjdEnd;
-    if (stepMs == 0 || !JudgeTimeValid(start,end,mjdStart,mjdEnd))
+    SatelliteToolKitDetail::MillisecondGrid grid;
+    if (!SatelliteToolKitDetail::PrepareGrid(start,end,stepMs,grid))
         return false;
-
-    const double duration = (mjdEnd-mjdStart)*DAYSEC*1000.0;
-    if (!std::isfinite(duration) || duration < 0.0 ||
-        duration >= static_cast<double>((std::numeric_limits<long long>::max)()))
-        return false;
-    const long long durationMs = std::llround(duration);
-    const unsigned long long count = durationMs/stepMs +
-                                      (durationMs%stepMs != 0) + 1ULL;
+    const size_t size = grid.count;
     SatellitePos result{};
-    if (count > result.vTimes.max_size() || count > result.vJ2000.max_size() ||
-        count > result.vECF.max_size() || count > result.vLLA.max_size())
+    if (size > result.vTimes.max_size() || size > result.vJ2000.max_size() ||
+        size > result.vECF.max_size() || size > result.vLLA.max_size())
         return false;
     result.stStart = start;
     result.stEnd = end;
     result.uStepMs = stepMs;
-    const size_t size = static_cast<size_t>(count);
     result.vTimes.resize(size);
     result.vJ2000.resize(size);
     result.vECF.resize(size);
     result.vLLA.resize(size);
     for (size_t i=0; i<size; ++i)
     {
-        const long long elapsedMs = i == size-1 ? durationMs :
-                                    static_cast<long long>(i)*stepMs;
-        const double mjd = i == size-1 ? mjdEnd :
-                           mjdStart + (elapsedMs/1000.0)*SECDAY;
+        const double mjd = grid.Mjd(i);
         CVector j2000, ecf;
-        if (!propagate(mjd,elapsedMs/1000.0,j2000,ecf) ||
+        if (!propagate(mjd,grid.Elapsed(i),j2000,ecf) ||
             j2000.Size() != 6 || ecf.Size() != 6)
             return false;
         for (int j=0; j<6; ++j)
@@ -75,23 +65,62 @@ bool SampleOrbit(BJTime start, BJTime end, unsigned int stepMs,
 }
 }
 
+double SatelliteToolKitDetail::MillisecondGrid::Mjd(size_t index) const
+{
+    return index == count-1 ? endMjd : startMjd + Elapsed(index)*SECDAY;
+}
+
+bool SatelliteToolKitDetail::PrepareGrid(const BJTime& start, const BJTime& end,
+                                         unsigned int stepMs, MillisecondGrid& grid)
+{
+    double startMjd, endMjd;
+    if (stepMs == 0 || !JudgeTimeValid(start,end,startMjd,endMjd))
+        return false;
+    const double duration = (endMjd-startMjd)*DAYSEC*1000.0;
+    if (!std::isfinite(duration) || duration < 0.0 ||
+        duration >= static_cast<double>((std::numeric_limits<long long>::max)()))
+        return false;
+    const long long durationMs = std::llround(duration);
+    const unsigned long long count = durationMs/stepMs + (durationMs%stepMs != 0) + 1ULL;
+    if (count > (std::numeric_limits<size_t>::max)())
+        return false;
+    grid = {startMjd,endMjd,durationMs,stepMs,static_cast<size_t>(count)};
+    return true;
+}
+
+bool SatelliteToolKitDetail::PrepareTwoBody(const Kepler& elements, double startMjd,
+                                            double& beginSeconds,
+                                            std::unique_ptr<CKepler>& orbit)
+{
+    CDate epoch = ToDate(elements.stEpoch);
+    const double values[] = {elements.dA,elements.dE,elements.dI,
+                             elements.dRAAN,elements.dMA,elements.dW};
+    if (!epoch || !std::isfinite(startMjd))
+        return false;
+    for (double value : values)
+        if (!std::isfinite(value))
+            return false;
+    beginSeconds = (startMjd-epoch.GetMJD())*DAYSEC;
+    orbit.reset(new CKepler(elements.dA,elements.dE,elements.dI,
+                            elements.dRAAN,elements.dMA,elements.dW));
+    return true;
+}
+
 bool SatelliteToolKitDetail::TwoBodyMilliseconds(const BJTime& start, const BJTime& end,
                                                 unsigned int stepMs, const Kepler& elements,
                                                 SatellitePos& output)
 {
-    CDate epoch = ToDate(elements.stEpoch);
     CDate begin = ToDate(start);
-    if (!epoch || !begin)
+    double beginSeconds;
+    std::unique_ptr<CKepler> orbit;
+    if (!begin || !PrepareTwoBody(elements,begin.GetMJD(),beginSeconds,orbit))
     {
         output = SatellitePos{};
         return false;
     }
-    const double beginSeconds = (begin.GetMJD()-epoch.GetMJD())*DAYSEC;
-    CKepler orbit(elements.dA,elements.dE,elements.dI,
-                   elements.dRAAN,elements.dMA,elements.dW);
     return SampleOrbit(start,end,stepMs,output,
         [&](double mjd, double elapsed, CVector& j2000, CVector& ecf) {
-            j2000 = orbit.CalPV(beginSeconds+elapsed);
+            j2000 = orbit->CalPV(beginSeconds+elapsed);
             return j2000.Size() == 6 && CCoorSys::J20002ECF(mjd,j2000,ecf);
         });
 }
@@ -132,10 +161,9 @@ vector<Satellite_Element> CreateConstellatory(Satellite_Element satTemplet,
                                               int nFactor,
                                               double dRAANDelt)
 {
-    static vector<Satellite_Element> vSatElement;
     if(nFactor<0 || (nFactor+1 > nPlanes))
     {
-        return(vSatElement);
+        return {};
     }
     double dDelt = nFactor * D2PI/(nPlanes*nNumSats);
 
@@ -279,16 +307,17 @@ vector<Kepler> CallDeribs(int nNum,const BJTime& stInsertTime,const Satellite_El
     const CMatrix satMatrix = CalSatMatrix(vECI);
     Math::CVector vLocal(3),vNewV(3),vGlobal(3),vKepler(6);
 
-    srand(clock());
+    std::mt19937 random(std::random_device{}());
+    std::uniform_int_distribution<int> sample(0,99);
     /// 构建轨道
     for(int i=0;i<nNum;++i)
     {
-        vLocal = Math::CVector(1,0,0) * Math::CVecMat::R_z(D2PI*(rand()%100/99.));
+        vLocal = Math::CVector(1,0,0) * Math::CVecMat::R_z(D2PI*(sample(random)/99.));
         /// 计算位置
         vGlobal = vLocal * satMatrix;
         vGlobal.Normalize();
 
-        vNewV = vGlobal * dDistance * (rand()%100/99.);
+        vNewV = vGlobal * dDistance * (sample(random)/99.);
         vECI(0) += vNewV(0);
         vECI(1) += vNewV(1);
         vECI(2) += vNewV(2);

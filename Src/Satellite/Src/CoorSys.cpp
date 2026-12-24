@@ -13,6 +13,16 @@ using namespace Aerospace;
 using namespace Satellite;
 
 namespace {
+// Resolve the rotation only after checking the vector/output contract.
+template<typename Parameter>
+bool TransformVectors(const Parameter& parameter, const CVector& input,
+                      CVector& output, CMatrix (*rotation)(const Parameter&))
+{
+    if(!CVecMat::IsValid(input,output))
+        return false;
+    return CVecMat::CalReault(rotation(parameter),input,output);
+}
+
 // SOFA-derived project calculation, not official SOFA and not endorsed by SOFA.
 // Retains the former nut80.c lunar-node expression, but uses the official
 // four-argument iauNut80. The project's equinox correction uses eps+deps and
@@ -38,37 +48,13 @@ double ProjectPrecessionNutation(double Mjd_TT, double matrix[3][3])
 /// 将TEME的矢量旋转到J2000坐标系下
 bool CCoorSys::TEME2J2000(const double &dMJD, const CVector &vTeme, CVector &vJ2000)
 {
-    /// 判断两个矩阵元素是否相同
-    if(!CVecMat::IsValid(vTeme,vJ2000))
-    {
-        return(false);
-    }
-
-    /// 进行矩阵运算
-    if(!CVecMat::CalReault(TEME2J2000(dMJD),vTeme,vJ2000))
-    {
-        return(false);
-    }
-
-    return(true);
+    return TransformVectors(dMJD,vTeme,vJ2000,TEME2J2000);
 }
 
 /// 将J2000的矢量旋转到TEME坐标系下
 bool CCoorSys::J20002TEME(const double &dMJD, const CVector &vJ2000, CVector &vTeme)
 {
-    /// 判断两个矩阵元素是否相同
-    if(!CVecMat::IsValid(vJ2000,vTeme))
-    {
-        return(false);
-    }
-
-    /// 进行矩阵运算
-    if(!CVecMat::CalReault(J20002TEME(dMJD),vJ2000,vTeme))
-    {
-        return(false);
-    }
-
-    return(true);
+    return TransformVectors(dMJD,vJ2000,vTeme,J20002TEME);
 }
 
 /// TEME到J2000的旋转矩阵
@@ -80,10 +66,8 @@ CMatrix CCoorSys::TEME2J2000(const double &dMJD)
 
 CMatrix CCoorSys::J20002GCRF()
 {
-    static CMatrix tmpMatrix(3,3);
-    static bool bIsInit(false);
-    if(!bIsInit)
-    {
+    static const CMatrix tmpMatrix = [] {
+        CMatrix tmpMatrix(3,3);
         tmpMatrix(0,0) = tmpMatrix(1,1) = tmpMatrix(2,2) = 1.0;
 
         tmpMatrix(0,1) = tmpMatrix(1,0) = -0.000274e-8;
@@ -93,56 +77,26 @@ CMatrix CCoorSys::J20002GCRF()
         tmpMatrix(0,1) *= -1;
         tmpMatrix(2,0) *= -1;
         tmpMatrix(2,1) *= -1;
-        bIsInit = true;
-    }
+        return tmpMatrix;
+    }();
     return(tmpMatrix);
 }
 
 CMatrix CCoorSys::GCRF2J2000()
 {
-    static CMatrix tmpMatrix(3,3);
-    static bool bIsInit(false);
-    if(!bIsInit)
-    {
-        tmpMatrix = CVecMat::Transp(J20002GCRF());
-        bIsInit = true;
-    }
+    static const CMatrix tmpMatrix = CVecMat::Transp(J20002GCRF());
 
     return(tmpMatrix);
 }
 
 bool CCoorSys::TEME2ECF(const double &dMJD, const CVector &vTeme, CVector &vEcf)
 {
-    /// 判断两个矩阵元素是否相同
-    if(!CVecMat::IsValid(vTeme,vEcf))
-    {
-        return(false);
-    }
-
-    /// 进行矩阵运算
-    if(!CVecMat::CalReault(TEME2ECF(dMJD),vTeme,vEcf))
-    {
-        return(false);
-    }
-
-    return(true);
+    return TransformVectors(dMJD,vTeme,vEcf,TEME2ECF);
 }
 
 bool CCoorSys::ECF2TEME(const double &dMJD, const CVector &vEcf, CVector &vTeme)
 {
-    /// 判断两个矩阵元素是否相同
-    if(!CVecMat::IsValid(vEcf,vTeme))
-    {
-        return(false);
-    }
-
-    /// 进行矩阵运算
-    if(!CVecMat::CalReault(ECF2TEME(dMJD),vEcf,vTeme))
-    {
-        return(false);
-    }
-
-    return(true);
+    return TransformVectors(dMJD,vEcf,vTeme,ECF2TEME);
 }
 
 /// TEME2ECF 的旋转矩阵
@@ -171,37 +125,13 @@ CMatrix CCoorSys::ECF2TEME(const double &dMJD)
 /// 将J2000的矢量旋转到ECF坐标系下
 bool CCoorSys::J20002ECF(const double &dMJD, const CVector &vJ2000, CVector &vEcf)
 {
-    /// 判断两个矩阵元素是否相同
-    if(!CVecMat::IsValid(vJ2000,vEcf))
-    {
-        return(false);
-    }
-
-    /// 进行矩阵运算
-    if(!CVecMat::CalReault(J20002ECF(dMJD),vJ2000,vEcf))
-    {
-        return(false);
-    }
-
-    return(true);
+    return TransformVectors(dMJD,vJ2000,vEcf,J20002ECF);
 }
 
 /// 将ECF的矢量旋转到J2000坐标系下
 bool CCoorSys::ECF2J2000(const double &dMJD, const CVector &vEcf, CVector &vJ2000)
 {
-    /// 判断两个矩阵元素是否相同
-    if(!CVecMat::IsValid(vEcf,vJ2000))
-    {
-        return(false);
-    }
-
-    /// 进行矩阵运算
-    if(!CVecMat::CalReault(ECF2J2000(dMJD),vEcf,vJ2000))
-    {
-        return(false);
-    }
-
-    return(true);
+    return TransformVectors(dMJD,vEcf,vJ2000,ECF2J2000);
 }
 
 /// J2000到ECF的旋转矩阵
@@ -296,37 +226,13 @@ CMatrix CCoorSys::J20002TEME(const double &dMJD)
 /// 将VVLH的矢量旋转到ECI坐标系下
 bool CCoorSys::VVLH2J2000(const CVector &vKep, const CVector &vVVLH, CVector &vECI)
 {
-    /// 判断两个矩阵元素是否相同
-    if(!CVecMat::IsValid(vVVLH,vECI))
-    {
-        return(false);
-    }
-
-    /// 进行矩阵运算
-    if(!CVecMat::CalReault(VVLH2J2000(vKep),vVVLH,vECI))
-    {
-        return(false);
-    }
-
-    return(true);
+    return TransformVectors(vKep,vVVLH,vECI,VVLH2J2000);
 }
 
 /// 将ECI的矢量旋转到VVLH坐标系下
 bool CCoorSys::J20002VVLH(const CVector &vKep, const CVector &vECI, CVector &vVVLH)
 {
-    /// 判断两个矩阵元素是否相同
-    if(!CVecMat::IsValid(vECI,vVVLH))
-    {
-        return(false);
-    }
-
-    /// 进行矩阵运算
-    if(!CVecMat::CalReault(J20002VVLH(vKep),vECI,vVVLH))
-    {
-        return(false);
-    }
-
-    return(true);
+    return TransformVectors(vKep,vECI,vVVLH,J20002VVLH);
 }
 
 /// 轨道坐标系到ECI的旋转矩阵

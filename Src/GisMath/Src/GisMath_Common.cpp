@@ -1,4 +1,6 @@
 #include <cmath>
+#include <array>
+#include <atomic>
 #include "GisMath_Common.h"
 
 /*****************************************************
@@ -8,43 +10,47 @@
  *            该坐标系又称站心坐标系，因该坐标常用于地面站观测物体，因此原点又称站心。
  *****************************************************/
 
-geod_geodesic       PJ_GEOD;
-static bool         S_INIT(false);
-/// 检查是否初始化
-void CheckInit()
+namespace {
+const std::array<geod_geodesic, 5>& Ellipsoids()
 {
-    if(!S_INIT)
-    {
-        GisMath::InitGis(GisMath::WGS_84);
-    }
+    // Serialize GeographicLib's own first-use initialization without modifying it.
+    static const std::array<geod_geodesic, 5> ellipsoids = [] {
+        std::array<geod_geodesic, 5> result{};
+        for (int i = 0; i < 5; ++i)
+        {
+            const auto type = static_cast<GisMath::ELLIPSOID>(i + 1);
+            double a, f;
+            if (type == GisMath::BJ_54)
+            {
+                a = 6378245.0;
+                f = 1.0 / 298.3;
+            }
+            else
+                iauEform(type == GisMath::CGCS_2000 ? GisMath::GRS_80 : type, &a, &f);
+            geod_init(&result[i], a, f);
+        }
+        return result;
+    }();
+    return ellipsoids;
 }
 
-/// 初始化地理信息系统
+std::atomic<const geod_geodesic*>& SelectedEllipsoid()
+{
+    static std::atomic<const geod_geodesic*> selected{&Ellipsoids()[0]};
+    return selected;
+}
+}
+
+const geod_geodesic& CurrentEllipsoid()
+{
+    return *SelectedEllipsoid().load(std::memory_order_acquire);
+}
+
 void GisMath::InitGis(ELLIPSOID typeEllipsoid)
 {
-    double a, f;
-    switch (typeEllipsoid)
-    {
-    case BJ_54:
-        a = 6378245.0;
-        f = 1.0 / 298.3;
-        break;
-    case GRS_80:
-    case CGCS_2000:
-        iauEform(GRS_80,&a,&f);
-        break;
-    case WGS_72:
-        iauEform(WGS_72,&a,&f);
-        break;
-    case WGS_84:
-    default:
-        iauEform(WGS_84,&a,&f);
-        break;
-    }
-
-    /// 初始化系数
-    geod_init(&PJ_GEOD,a,f);
-    S_INIT = true;
+    const int index = typeEllipsoid >= WGS_84 && typeEllipsoid <= CGCS_2000
+            ? static_cast<int>(typeEllipsoid) - 1 : 0;
+    SelectedEllipsoid().store(&Ellipsoids()[index], std::memory_order_release);
 }
 
 bool GisMath::CalLineInterEllipsoid(const Math::CVector& pt,const Math::CVector& stDir,Math::CVector& rInsertPos,
@@ -100,6 +106,6 @@ bool GisMath::CalLineInterEllipsoid(const Math::CVector& pt,const Math::CVector&
 /// 求射线与椭球的交点
 bool GisMath::CalLineInterEarth(const Math::CVector &pt, const Math::CVector &stDir, Math::CVector &rInsertPos)
 {
-    CheckInit();
-    return(CalLineInterEllipsoid(pt,stDir,rInsertPos,PJ_GEOD.a,PJ_GEOD.b));
+    const auto& ellipsoid = CurrentEllipsoid();
+    return(CalLineInterEllipsoid(pt,stDir,rInsertPos,ellipsoid.a,ellipsoid.b));
 }

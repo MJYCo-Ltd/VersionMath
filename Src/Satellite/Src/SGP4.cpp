@@ -106,7 +106,10 @@ CVector CSGP4::CalPV(const double &dMJD)
         return tempVector;
 
     double dR[3],dV[3];
-    if(!sgp4(*m_pTle,dMinutes,dR,dV))
+    // Propagation mutates the deep-space integrator and error fields.
+    // Keep the parsed TLE immutable between exclusive SetTLE calls.
+    elsetrec propagation = *m_pTle;
+    if(!sgp4(propagation,dMinutes,dR,dV))
     {
         return(tempVector);
     }
