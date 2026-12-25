@@ -28,10 +28,7 @@ CKepler::CKepler(double dA, double dE, double dI, double dRAAN, double dMA, doub
     tmpQuat.Rebuild(CVector::Z_AXIS,-m_dAP);
     m_quatPQW *= tmpQuat;
 
-    m_dN=sqrt(GM_Earth/(m_dA*m_dA*m_dA));
-    m_dFac = sqrt(1.0-m_dE*m_dE);
-    m_dV = sqrt(GM_Earth*m_dA);
-    m_vPV.Resize(6);
+    PrepareEllipticState(m_dA,m_dE,m_dN,m_dFac,m_dV,m_vPV);
 }
 
 CKepler::~CKepler()
@@ -40,32 +37,15 @@ CKepler::~CKepler()
 
 const CVector& CKepler::CalPV(double dT)
 {
-    double dM,dE;
-    /// 计算平近点角位置
-    if (0.0 == dT)
-    {
-        dM = m_dMA;
-    }
-    else
-    {
-        dM = m_dMA + m_dN*dT;
-    };
-
-    /// 计算偏近点角
-    dE  = EccAnom(dM,m_dE);
-
-    EllipticPlaneState(m_dA,m_dE,m_dFac,m_dV,dE,m_vPV);
-
-    m_quatPQW.Translate(m_vPV,m_vPV);
-
-    return(m_vPV);
+    return PropagateEllipticState({m_dA,m_dE,m_dFac,m_dV,m_dMA,m_dN},
+                           {&m_quatPQW},dT,m_vPV);
 }
 
 /// 解开普勒方程
 CVector CKepler::State(const double &dGM, const CVector &vKep, double dT)
 {
     /// 变量
-    double  a,e,i,Omega,omega,M,M0,n;
+    double  a,e,i,Omega,omega,M0;
     CVector state(6);
 
     if(vKep.Size() < 6)
@@ -78,40 +58,19 @@ CVector CKepler::State(const double &dGM, const CVector &vKep, double dT)
     e = vKep(1);  omega = vKep(4);
     i = vKep(2);  M0    = vKep(5);
 
-    /// 计算平近点角位置
-    if (0.0 == dT)
-    {
-        M = M0;
-    }
-    else
-    {
-        n = sqrt(dGM/(a*a*a));
-        M = M0 + n*dT;
-    };
-
-    /// 计算偏近点角
-    EllipticPlaneState(a,e,sqrt((1.0-e)*(1.0+e)),sqrt(dGM*a),EccAnom(M,e),state);
-
-    RotateOrbitalPlaneState(i,Omega,omega,state);
+    PropagateEllipticState({a,e,sqrt((1.0-e)*(1.0+e)),sqrt(dGM*a),M0,
+                            dT == 0.0 ? 0.0 : sqrt(dGM/(a*a*a))},
+                           {nullptr,i,Omega,omega},dT,state);
     return state;
 }
 
-/// 根据位置速度，计算经典根数
-CVector CKepler::Elements(const double &dGM, const CVector &vY)
+// Both inverse entry points pass the position, velocity and energy already read.
+static CVector EllipticElements(double dGM, const CVector& r, const CVector& v,
+                                double R, double inverseMajorAxis)
 {
-    CVector  r,v,h;
-    double  u, R;
-    double  eCosE, eSinE, e2, E, nu;
-    double  a,e,i,Omega,omega,M;
-
-    if(vY.Size() < 6)
-    {
-        return(r);
-    }
-
-    /// 读取 位置 速度
-    r = vY.slice(0,2);
-    v = vY.slice(3,5);
+    CVector h;
+    double u, eCosE, eSinE, e2, E, nu;
+    double a,e,i,Omega,omega,M;
 
     h = CVecMat::Cross(r,v);
     Omega = atan2 ( h(0), -h(1) );                     /// 升交点赤经
@@ -123,9 +82,7 @@ CVector CKepler::Elements(const double &dGM, const CVector &vY)
     const double y = (-r(0)*sin(Omega) + r(1)*cos(Omega))*cos(i) + r(2)*sin(i);
     u = atan2(y,x);
 
-    R  = CVecMat::Norm(r);                         /// 地心距离
-
-    a = 1.0 / (2.0/R-CVecMat::Dot(v,v)/dGM);        /// 长半轴
+    a = 1.0 / inverseMajorAxis;                     /// 长半轴
 
     eCosE = 1.0-R/a;                                   // e*cos(E)
     eSinE = CVecMat::Dot(r,v)/sqrt(dGM*a);          // e*sin(E)
@@ -226,11 +183,11 @@ CVector CKepler::Elements(const double &dGM, const double &dMjd1, const double &
 }
 
 /// 转换成经典根数
-CVector CKepler::ClassicalElements(const double& dGM, const CVector& vY)
+static CVector StateToElements(double dGM, const CVector& vY, bool allowNonElliptic)
 {
     double h0, n0, tval;
     double ecc2;
-    CVector h(3),e(3),vecR,vecV;
+    CVector vecR,vecV;
     double ecc;
     int i;
     double  da(0),de,di,dOmega,domega,dM;
@@ -250,11 +207,11 @@ CVector CKepler::ClassicalElements(const double& dGM, const CVector& vY)
     double inv_major_axis = 2. / dist - v2 / dGM;
     // Both public state-to-elements entries use the same elliptic inverse.
     // Retain the existing hyperbolic/parabolic path below.
-    if(inv_major_axis > 0.)
-        return Elements(dGM,vY);
+    if(!allowNonElliptic || inv_major_axis > 0.)
+        return EllipticElements(dGM,vecR,vecV,dist,inv_major_axis);
     double dNInvMajo;
 
-    h = CVecMat::Cross(vecR,vecV);
+    CVector h = CVecMat::Cross(vecR,vecV);
 
     n0 = h(0) * h(0) + h(1) * h(1);
     h0 = n0 + h(2) * h(2);
@@ -275,7 +232,7 @@ CVector CKepler::ClassicalElements(const double& dGM, const CVector& vY)
         }
     }
 
-    e = CVecMat::Cross(vecV,h);
+    CVector e = CVecMat::Cross(vecV,h);
 
     for( i = 0; i < 3; ++i)
     {
@@ -358,7 +315,7 @@ CVector CKepler::ClassicalElements(const double& dGM, const CVector& vY)
         const double sin_E = r_sin_true_anom * inv_major_axis / dSqrtE;
 
 
-        // Hyperbolic anomaly; elliptic states returned through Elements above.
+        // Hyperbolic anomaly; elliptic states returned above.
         {
             /// G++ 用
             /// const double ecc_anom = atanh( sin_E / cos_E);
@@ -378,6 +335,16 @@ CVector CKepler::ClassicalElements(const double& dGM, const CVector& vY)
     dM = Modulo(dM,D2PI);
 
     return(CVector(da,de,di,dOmega,domega,dM));
+}
+
+CVector CKepler::Elements(const double& dGM, const CVector& vY)
+{
+    return StateToElements(dGM,vY,false);
+}
+
+CVector CKepler::ClassicalElements(const double& dGM, const CVector& vY)
+{
+    return StateToElements(dGM,vY,true);
 }
 
 /// 将经典六根数转化成 TLE数据

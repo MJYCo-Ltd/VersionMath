@@ -42,49 +42,33 @@ bool GisMath::XYZ2LBH(double x, double y, double z, double& lon, double& lat, do
     return GisXYZ2LBH(CurrentEllipsoid(), x, y, z, lon, lat, height);
 }
 
+namespace {
+bool ConvertCoordinates(const Math::CVector& input, Math::CVector& output,
+                        bool (*convert)(const geod_geodesic&, double, double, double,
+                                        double&, double&, double&))
+{
+    if (!Math::CVecMat::IsValid(input,output))
+        return false;
+    const auto& ellipsoid = CurrentEllipsoid();
+    for (unsigned int i=0; i<input.Size(); i+=3)
+    {
+        if (!convert(ellipsoid,input(i),input(i+1),input(i+2),
+                     output(i),output(i+1),output(i+2)))
+            return false;
+    }
+    return true;
+}
+}
+
 bool GisMath::LBH2XYZ(const Math::CVector &vGeo, Math::CVector &v3D)
 {
-
-    int nGeo = vGeo.Size();
-
-    /// 判断两个矩阵元素是否相同
-    if(!Math::CVecMat::IsValid(vGeo,v3D))
-    {
-        return(false);
-    }
-
-    const auto& ellipsoid = CurrentEllipsoid();
-    for(int i=0; i<nGeo; i+=3)
-    {
-        if(!GisLBH2XYZ(ellipsoid,vGeo(i),vGeo(i+1),vGeo(i+2),v3D(i),v3D(i+1),v3D(i+2)))
-        {
-            return(false);
-        }
-    }
-
-    return(true);
+    return ConvertCoordinates(vGeo,v3D,GisLBH2XYZ);
 }
 
 /// 经纬度和xyz的转换
 bool GisMath::XYZ2LBH(const Math::CVector &v3D, Math::CVector &vGeo)
 {
-    int n3D = v3D.Size();
-
-    /// 判断两个矩阵元素是否相同
-    if(!Math::CVecMat::IsValid(v3D,vGeo))
-    {
-        return(false);
-    }
-
-    const auto& ellipsoid = CurrentEllipsoid();
-    for(int i=0; i<n3D; i+=3)
-    {
-        if(!GisXYZ2LBH(ellipsoid,v3D(i),v3D(i+1),v3D(i+2),vGeo(i),vGeo(i+1),vGeo(i+2)))
-        {
-            return(false);
-        }
-    }
-    return(true);
+    return ConvertCoordinates(v3D,vGeo,GisXYZ2LBH);
 }
 
 /// 贝塞尔大地主题解算 正解

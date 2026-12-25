@@ -16,18 +16,4 @@ const double        M2NMI(1/1852.);/// 米到海里的转换
 const double        Msqu2KMsqu(1e-6);  /// 平方米到平方千米的转换
 
 
-/**
- * @brief 根据距离 站心 的俯仰、方位角、距离 解算在世界坐标系下的位置
- * @param dLon   经度            [rad]
- * @param dLat   纬度            [rad]
- * @param dAzim  相对于站的方位角  [rad]
- * @param dElev  相对于站的俯仰角  [rad]
- * @param dDist  相对于站的距离    [rad]
- * @param dX     在世界坐标系下X位置 [m]
- * @param dY     在世界坐标系下Y位置 [m]
- * @param dZ     在世界坐标系下Z位置 [m]
- */
-void Local2Globel(double dLon, double dLat, double dAzim, double dElev, double dDist,
-                  double &dX, double& dY, double& dZ);
-
 #endif // GISMATH_COMMON_H

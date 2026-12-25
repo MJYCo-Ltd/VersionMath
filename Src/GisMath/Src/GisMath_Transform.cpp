@@ -8,6 +8,43 @@ Math::CMatrix LocalOffsetRotation(double azim, double elev, double roll)
          * Math::CVecMat::R_y(-roll);
 }
 
+Math::CVector AzElToLocal(double azim, double elev, double dist)
+{
+    // Angles are radians and distance is metres. Azimuth runs clockwise from
+    // north; VecPolar runs counterclockwise from east in the ENU plane.
+    return Math::CVecMat::VecPolar(DPI*0.5-azim,elev,dist);
+}
+
+bool TransformCoordinates(double lon, double lat, const Math::CVector& input,
+                          Math::CVector& output,
+                          Math::CMatrix (*rotation)(double, double))
+{
+    if (!Math::CVecMat::IsValid(input,output))
+        return false;
+    return Math::CVecMat::CalReault(rotation(lon,lat),input,output);
+}
+
+Math::CVector LocalOffsetEndXYZ(double lon, double lat,
+                               double x, double y, double z,
+                               const Math::CVector& offset)
+{
+    // Preserve the original row-vector multiplication order.
+    const Math::CVector global = offset * GisMath::GLOBAL2LOCAL(lon,lat);
+    return Math::CVector(x + global(0), y + global(1), z + global(2));
+}
+
+bool GeoEndFromLocal(const geod_geodesic& ellipsoid,
+                     double lon, double lat, double height,
+                     const Math::CVector& offset,
+                     double& lon2, double& lat2, double& height2)
+{
+    double xyz[3];
+    if (!GisLBH2XYZ(ellipsoid,lon,lat,height,xyz[0],xyz[1],xyz[2]))
+        return false;
+    const Math::CVector end = LocalOffsetEndXYZ(lon,lat,xyz[0],xyz[1],xyz[2],offset);
+    return GisXYZ2LBH(ellipsoid,end(0),end(1),end(2),lon2,lat2,height2);
+}
+
 Math::CVector GeoDeltaToLocal(double dLon1, double dLat1, double dHeight1,
                               double dLon2, double dLat2, double dHeight2)
 {
@@ -33,46 +70,15 @@ void LocalVectorToAzEl(const Math::CVector& vLocal,
 /// 全局坐标到局部坐标的转换
 bool GisMath::GLOBAL2LOCAL(double dL, double dB, const Math::CVector &vGlobal, Math::CVector &vLocal)
 {
-    /// 判断两个向量元素是否相同
-    if(!Math::CVecMat::IsValid(vGlobal,vLocal))
-    {
-        return(false);
-    }
-
-    Math::CMatrix tmpMat = GLOBAL2LOCAL(dL,dB);
-
-    /// 进行矩阵运算
-    if(!Math::CVecMat::CalReault(tmpMat,vGlobal,vLocal))
-    {
-        return(false);
-    }
-
-    return(true);
+    return TransformCoordinates(dL,dB,vGlobal,vLocal,
+                                GLOBAL2LOCAL);
 }
 
 /// 局部坐标转到全局坐标
 bool GisMath::LOCAL2GLOBAL(double dL, double dB, const Math::CVector &vLocal, Math::CVector &vGlobal)
 {
-    /// 判断两个矩阵元素是否相同
-    if(!Math::CVecMat::IsValid(vLocal,vGlobal))
-    {
-        return(false);
-    }
-
-    Math::CMatrix tmpMat = LOCAL2GLOBAL(dL,dB);
-    /// 查看矩阵是否有效
-    if(!tmpMat)
-    {
-        return(false);
-    }
-
-    /// 进行矩阵运算
-    if(!Math::CVecMat::CalReault(tmpMat,vLocal,vGlobal))
-    {
-        return(false);
-    }
-
-    return(true);
+    return TransformCoordinates(dL,dB,vLocal,vGlobal,
+                                LOCAL2GLOBAL);
 }
 
 /// 将全局坐标转成局部坐标
@@ -101,49 +107,13 @@ Math::CMatrix GisMath::LOCAL2GLOBAL(double dL, double dB)
     return (Math::CVecMat::Transp(GLOBAL2LOCAL(dL,dB)));
 }
 
-/// 根据距离 站心 的俯仰、方位角、距离 解算在世界坐标系下的位置
-void Local2Globel(double dLon, double dLat, double dAzim, double dElev, double dDist,
-                  double &dX, double& dY, double& dZ)
-{
-    /// 用于存放临时数据
-    Math::CVector vTemp(3);
-
-    /// 计算在站心坐标系下的位置
-    /// 因球坐标以逆时针为正方向，而方位角以顺时针为正方向
-    /// 故此处对方位角取反；同时球坐标以正东为起始位置，此处
-    /// 需要增加90度
-    vTemp = Math::CVecMat::VecPolar(DPI*0.5-dAzim,dElev,dDist);
-
-    /// 在世界坐标下 所求位置 相对于给定位置的位置
-    vTemp = vTemp * GisMath::GLOBAL2LOCAL(dLon,dLat);
-
-    dX = vTemp(0);
-    dY = vTemp(1);
-    dZ = vTemp(2);
-}
-
 /// 根据给定的地理坐标，俯仰、方位、距离，计算所求点的地理坐标
 int GisMath::GeoCalEndGeo(double dLon, double dLat, double dHeight, double dAzim, double dElev, double dDist, double &dLon2, double &dLat2, double &dHeight2)
 {
     const auto& ellipsoid = CurrentEllipsoid();
-    /// 用于存放世界坐标
-    double dTemp[3];
-
-    /// 根据地理坐标计算世界坐标
-    GisLBH2XYZ(ellipsoid,dLon,dLat,dHeight,dTemp[0],dTemp[1],dTemp[2]);
-
-    /// 计算方位、俯仰、距离对应的数据
-    Local2Globel(dLon,dLat,dAzim,dElev,dDist,dLon2,dLat2,dHeight2);
-
-    /// 计算所求点的世界坐标
-    dTemp[0] += dLon2;
-    dTemp[1] += dLat2;
-    dTemp[2] += dHeight2;
-
-    /// 将世界坐标转换成 地理坐标
-    GisXYZ2LBH(ellipsoid,dTemp[0],dTemp[1],dTemp[2],dLon2,dLat2,dHeight2);
-
-    return(0);
+    const Math::CVector offset = AzElToLocal(dAzim,dElev,dDist);
+    GeoEndFromLocal(ellipsoid,dLon,dLat,dHeight,offset,dLon2,dLat2,dHeight2);
+    return 0;
 }
 
 /// 根据给定经纬度，俯仰、方位、翻滚、偏移地址，计算所求点的地理坐标
@@ -153,54 +123,24 @@ int GisMath::GeoCalEndGeo(double dLon, double dLat, double dHeight,
                           double &dLon2, double &dLat2, double &dHeight2)
 {
     const auto& ellipsoid = CurrentEllipsoid();
-    /// 用于存放世界坐标
-    double dTemp[3];
-
-    /// 根据地理坐标计算世界坐标
-    if (!GisLBH2XYZ(ellipsoid,dLon,dLat,dHeight,dTemp[0],dTemp[1],dTemp[2]))
-        return -1;
-
-
-    /// 构建偏移向量
-    Math::CVector offset(dX,dY,dZ);
-
-    offset = LocalOffsetRotation(dAzim,dElev,dRoll) * offset;
-
-    /// 行向量右乘等价于 GLOBAL2LOCAL 的转置乘列向量。
-    offset = offset * GLOBAL2LOCAL(dLon,dLat);
-
-    dTemp[0] += offset(0);
-    dTemp[1] += offset(1);
-    dTemp[2] += offset(2);
-
-    /// 将世界坐标转换成 地理坐标
-    return GisXYZ2LBH(ellipsoid,dTemp[0],dTemp[1],dTemp[2],dLon2,dLat2,dHeight2) ? 0 : -1;
+    const Math::CVector offset = LocalOffsetRotation(dAzim,dElev,dRoll)
+                              * Math::CVector(dX,dY,dZ);
+    return GeoEndFromLocal(ellipsoid,dLon,dLat,dHeight,offset,dLon2,dLat2,dHeight2) ? 0 : -1;
 }
 
 /// 根据给定的世界坐标，俯仰、方位、距离，计算所求点的世界坐标
 int GisMath::XYZCalEndXYZ(double dX, double dY, double dZ, double dAzim, double dElev, double dDist, double &dX2, double &dY2, double &dZ2)
 {
     const auto& ellipsoid = CurrentEllipsoid();
-    /// 用于存放世界坐标
-    double dTemp[3],dLon,dLat,dHeight;
-
-    /// 赋值
-    dTemp[0] = dX;
-    dTemp[1] = dY;
-    dTemp[2] = dZ;
-
-    /// 计算经纬高
-    GisXYZ2LBH(ellipsoid,dTemp[0],dTemp[1],dTemp[2],dLon,dLat,dHeight);
-
-    /// 计算方位、俯仰、距离对应的数据
-    Local2Globel(dLon,dLat,dAzim,dElev,dDist,dX,dY,dZ);
-
-    /// 计算所求点的世界坐标
-    dX2 = dTemp[0] + dX;
-    dY2 = dTemp[1] + dY;
-    dZ2 = dTemp[2] + dZ;
-
-    return(0);
+    double dLon,dLat,dHeight;
+    if (!GisXYZ2LBH(ellipsoid,dX,dY,dZ,dLon,dLat,dHeight))
+        return 0;
+    const Math::CVector offset = AzElToLocal(dAzim,dElev,dDist);
+    const Math::CVector end = LocalOffsetEndXYZ(dLon,dLat,dX,dY,dZ,offset);
+    dX2 = end(0);
+    dY2 = end(1);
+    dZ2 = end(2);
+    return 0;
 }
 
 /// 根据两个地理坐标计算第二个相对于第一个的方位角、俯仰角

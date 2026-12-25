@@ -38,7 +38,7 @@
 
 ### 轨道采样
 
-`TwoBody` 将整秒步长换为毫秒，进入内部 `TwoBodyMilliseconds`。`SGP4` 直接接收毫秒。两者共用 `SampleOrbit` 的时间网格、空间分配和结果写入。
+`TwoBody` 在检查溢出后把整秒步长换为毫秒，`SGP4` 直接接收毫秒。两者与 `CalPDOP` 都通过 [PrepareGrid](Src/SatelliteToolKit_Oribit.cpp) 建立时间网格。`MillisecondGrid::Sample` 一次给出 UTC MJD 和自起点经过的秒数，末点直接取输入终点的 MJD。`TwoBody` 从同一网格的起点计算相对根数历元的秒差。两种轨迹由 `SampleOrbit` 统一分配空间和写入结果。
 
 - 二体路径按根数历元计算传播秒数，取得 J2000 PV，再转 ECF。
 - TLE 路径取得 TEME PV，分别走 TEME→J2000 和 TEME→ECF，保留各自转换路径。
@@ -108,7 +108,9 @@
 
 `CreateConstellatory` 由轨道面数量、每面卫星数和相位因子算出间隔，再调用 `CreateConstellatoryBase`。后者逐面调整升交点赤经，逐星调整平近点角，按模板类型输出。TLE 模板使用平均根数，PV 模板先反算瞬时根数。生成 TLE 时检查转换结果并成对写入两行。调用方应提供正的轨道面数量和每面卫星数。
 
-`CallDeribs` 和 `InsertOribit(Satellite_Element, ...)` 共用 `J2000State`，按各自模型与历元取得状态后调整速度方向并反算根数。前者还会在上一次位置的基础上随机增加偏移。失败分别返回空数组或零初始化的 `Kepler`。
+`CallDeribs` 和 `InsertOribit(Satellite_Element, ...)` 共用 `J2000State`，按输入模型和历元取得状态。这里和星座模板处理都通过 `OrbitElements` 读取二体根数或反算 PV 根数，TLE 走各自的传播或平均根数路径。
+
+`CallDeribs` 和两种 `InsertOribit` 都用 [OrbitDirection 和 SetOrbitVelocity](Inc/OrbitSampling.h) 将本体平面方向转到惯性系、归一化并按给定速率写回速度。`CallDeribs` 固定初始本体坐标系，每次按随机方向和距离在上一次位置上累计偏移，保留上一步的速率。无法取得初始状态时返回空数组。
 
 两个 `InsertOribit` 重载共用交点处的速度调整和根数反算。已知 J2000 瞬时状态可直接调用 `InsertOribit(pv, angle)`，保持交点位置和速度大小，按给定弧度角从本体 X 轴在本体 XY 平面内确定新速度方向。PV 不含时间，返回的 `stEpoch` 全为零。需要附带历元时用 `Satellite_Element` 重载并传入相交时刻。无效状态返回 `Kepler{}`。
 

@@ -11,6 +11,49 @@ using namespace std;
 using namespace Math;
 
 namespace {
+void CopyMatrixBlock(const CMatrix& source, CMatrix& destination,
+                     unsigned int destRow = 0, unsigned int destCol = 0)
+{
+    for (unsigned int i = 0; i < source.Row(); ++i)
+        for (unsigned int j = 0; j < source.Col(); ++j)
+            destination(destRow + i, destCol + j) = source(i, j);
+}
+
+void CopyVector(const CVector& source, CVector& destination, unsigned int offset)
+{
+    for (unsigned int i = 0; i < source.Size(); ++i)
+        destination(offset + i) = source(i);
+}
+
+CMatrix InsertRow(const CMatrix& matrix, const CVector& row, bool first)
+{
+    if (matrix.Col() != row.Size())
+    {
+        cerr << "ERROR: Incompatible shape in " << (first ? "Vector&Matrix" : "Matrix&Vector") << " concatenation" << endl;
+        return CMatrix::NULL_MATRIX;
+    }
+    CMatrix result(matrix.Row() + 1, matrix.Col());
+    if (!result) return result;
+    result.SetRow(first ? 0 : matrix.Row(), row);
+    CopyMatrixBlock(matrix, result, first ? 1 : 0);
+    return result;
+}
+
+CMatrix InsertColumn(const CMatrix& matrix, const CVector& column, bool first)
+{
+    if (matrix.Row() != column.Size())
+    {
+        cerr << "ERROR: Incompatible shape in " << (first ? "Vector|Matrix" : "Matrix|Vector") << " concatenation" << endl;
+        return CMatrix::NULL_MATRIX;
+    }
+    CMatrix result;
+    result.Resize(matrix.Row(), matrix.Col() + 1);
+    if (!result) return result;
+    result.SetCol(first ? 0 : matrix.Col(), column);
+    CopyMatrixBlock(matrix, result, 0, first ? 1 : 0);
+    return result;
+}
+
 CMatrix AxisRotation(double angle, unsigned int axis)
 {
     double rotation[3][3];
@@ -276,46 +319,30 @@ CMatrix CVecMat::Inv(const CMatrix &rMat)
 /// 合并操作
 CVector operator &(const CVector& a, double b)
 {
-    int    n=a.Size();
+    int n = a.Size();
     CVector tmp(n+1);
-
-    for(int i=0; i<n; ++i)
-    {
-        tmp(i) = a(i);
-    }
+    CopyVector(a, tmp, 0);
     tmp(n) = b;
     return tmp;
 }
 
 CVector operator &(double a, const CVector& b)
 {
-    int    n=b.Size();
+    int n = b.Size();
     CVector tmp(n+1);
     tmp(0) = a;
-    for (int i=1;i<=n;++i)
-    {
-        tmp(i)=b(i-1);
-    }
+    CopyVector(b, tmp, 1);
     return tmp;
 }
 
 CVector operator &(const CVector& a, const CVector& b)
 {
-    int i;
-    int nADim = a.Size();
-    int nBDim = b.Size();
-    CVector c(nADim+nBDim);
-    for (i=0;i<nADim;++i)
-    {
-        c(i)=a(i);
-    }
-
-    for (i=0;i<nBDim;++i)
-    {
-        c(i+nADim)=b(i);
-    }
-
-    return c;
+    const int nA = a.Size();
+    const int nB = b.Size();
+    CVector result(nA + nB);
+    CopyVector(a, result, 0);
+    CopyVector(b, result, nA);
+    return result;
 }
 
 /// 对向量进行缩放
@@ -368,49 +395,12 @@ CVector operator - (const CVector& left, const CVector& right)
 /// 以行合并，行数增加
 CMatrix operator &(const CMatrix& A, const CVector& Row)
 {
-    unsigned int    nRow=A.Row();
-    unsigned int    nCol=A.Col();
-
-    if ( nCol!=Row.Size() )
-    {
-        cerr << "ERROR: Incompatible shape in Matrix&Vector concatenation" << endl;
-        return(CMatrix::NULL_MATRIX);
-    }
-
-    CMatrix tmp(nRow+1,nCol);
-
-    for (unsigned int j=0;j<nCol;++j)
-    {
-        for (unsigned int i=0;i<nRow;++i)
-        {
-            tmp(i,j)=A(i,j);
-        }
-        tmp(nRow,j) = Row(j);
-    }
-    return (tmp);
+    return InsertRow(A, Row, false);
 }
 
 CMatrix operator &(const CVector& Row, const CMatrix& A)
 {
-    unsigned int    nRow=A.Row();
-    unsigned int    nCol=A.Col();
-
-    if ( nCol!=Row.Size() )
-    {
-        cerr << "ERROR: Incompatible shape in Vector&Matrix concatenation" << endl;
-        return(CMatrix::NULL_MATRIX);
-    }
-
-    CMatrix tmp(nRow+1,nCol);
-    for (unsigned int j=0;j<nCol;++j)
-    {
-        tmp(0,j) = Row(j);
-        for (unsigned int i=0;i<nRow;++i)
-        {
-            tmp(i+1,j)=A(i,j);
-        }
-    }
-    return (tmp);
+    return InsertRow(A, Row, true);
 }
 
 CMatrix operator &(const CMatrix& A, const CMatrix& B)
@@ -429,75 +419,25 @@ CMatrix operator &(const CMatrix& A, const CMatrix& B)
 
     CMatrix tmp(nARow+nBRow,nACol);
 
-    unsigned int    i;
-
-    for (unsigned int j=0;j<nACol;++j)
-    {
-        for (i=0;i<nARow;++i)
-        {
-            tmp(i,j)=A(i,j);
-        }
-        for (i=0;i<nBRow;++i)
-        {
-            tmp(i+nARow,j)=B(i,j);
-        }
-    }
+    CopyMatrixBlock(A, tmp);
+    CopyMatrixBlock(B, tmp, nARow);
     return (tmp);
 }
 
 /// 以列合并，列数增加
 CMatrix operator |(const CMatrix& A, const CVector& Col)
 {
-    unsigned int    nRow=A.Row();
-    unsigned int    nCol=A.Col();
-    CMatrix tmp;
-    if ( nRow!=Col.Size() )
-    {
-        cerr << "ERROR: Incompatible shape in Matrix|Vector concatenation" << endl;
-        return(tmp);
-    }
-
-    /// 重置大小
-    tmp.Resize(nRow,nCol+1);
-    for (unsigned int i=0;i<nRow;++i)
-    {
-        for (unsigned int j=0;j<nCol;++j)
-        {
-            tmp(i,j)=A(i,j);
-        }
-        tmp(i,nCol) = Col(i);
-    }
-    return (tmp);
+    return InsertColumn(A, Col, false);
 }
 
 CMatrix operator |(const CVector& Col, const CMatrix& A)
 {
-    unsigned int    nRow=A.Row();
-    unsigned int    nCol=A.Col();
-    CMatrix tmp;
-    if ( nRow!=Col.Size() )
-    {
-        cerr << "ERROR: Incompatible shape in Vector|Matrix concatenation" << endl;
-        return(tmp);
-    }
-
-    /// 重置大小
-    tmp.Resize(nRow,nCol+1);
-    for (unsigned int i=0;i<nRow;++i)
-    {
-        tmp(i,0) = Col(i);
-        for (unsigned int j=0;j<nCol;++j)
-        {
-            tmp(i,j+1)=A(i,j);
-        }
-    }
-    return (tmp);
+    return InsertColumn(A, Col, true);
 }
 
 CMatrix operator |(const CMatrix& A, const CMatrix& B)
 {
 
-    unsigned int    j;
     unsigned int nARow = A.Row();
     unsigned int nACol = A.Col();
     unsigned int nBRow = B.Row();
@@ -511,18 +451,8 @@ CMatrix operator |(const CMatrix& A, const CMatrix& B)
 
     /// 重设大小
     CMatrix tmp(nARow,nACol+nBCol);
-    for (unsigned int i=0;i<nARow;++i)
-    {
-        for (j=0;j<nACol;++j)
-        {
-            tmp(i,j)=A(i,j);
-        }
-
-        for (j=0;j<nBCol;++j)
-        {
-            tmp(i,j+nACol)=B(i,j);
-        }
-    }
+    CopyMatrixBlock(A, tmp);
+    CopyMatrixBlock(B, tmp, 0, nACol);
     return (tmp);
 }
 

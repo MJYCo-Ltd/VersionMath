@@ -15,7 +15,7 @@
 | 地球定向数据 | [IRESInfo.h](../../Inc/Satellite/IRESInfo.h) · `CIRESInfo`、`BulletinB` | [IRESInfo.cpp](Src/IRESInfo.cpp) 读取 finals2000A 格式，查询极移与 UT1−UTC，另有 UT2−UT1 周期近似 |
 | 参考系旋转 | [CoorSys.h](../../Inc/Satellite/CoorSys.h) · `CCoorSys` | [CoorSys.cpp](Src/CoorSys.cpp) 提供 TEME、J2000、MOD、TOD、GCRF、ECF 和 VVLH 之间已列出的旋转，部分入口支持批量向量 |
 | 二体椭圆传播与根数 | [Kepler.h](../../Inc/Satellite/Kepler.h) · `CKepler` | [Kepler.cpp](Src/Kepler.cpp) 包含状态传播、位置速度反算根数、双位置定轨、近点角换算、RIC 相对状态、瞬时与平均根数转换、TLE 格式生成 |
-| J2 长期漂移近似 | [J2.h](../../Inc/Satellite/J2.h) · `CJ2` | [J2.cpp](Src/J2.cpp) 在椭圆平面状态上叠加升交点、近地点和平均运动的长期漂移 |
+| J2 长期漂移近似 | [J2.h](../../Inc/Satellite/J2.h) · `CJ2` | [J2.cpp](Src/J2.cpp) 预计算升交点赤经和近地点幅角的漂移率以及修正后的平近点角速度，交给共用传播函数 |
 | TLE 传播 | [SGP4.h](../../Inc/Satellite/SGP4.h) · `CSGP4` | [SGP4.cpp](Src/SGP4.cpp) 封装 TLE 解析、历元和根数读取、TEME 状态传播，模型在 [ValladoSGP4.cpp](Src/SGP4/ValladoSGP4.cpp) |
 | 行星星历 | [JPLEphemeris.h](../../Inc/Satellite/JPLEphemeris.h) · `CJPLEphemeris`、`PLANET_TYPE` | [JPLEphemeris.cpp](Src/JPLEphemeris.cpp) 封装二进制 DE 星历，查询太阳、月球和目标天体相对指定中心的位置，底层读取在 [jpleph.cpp](Src/jpl_eph/jpleph.cpp) |
 | 大气密度 | [Atmosphere.h](../../Inc/Satellite/Atmosphere.h) · `CAtmosphere`、`AtmosModel` | [Atmosphere.cpp](Src/Atmosphere.cpp) 选择 Harris–Priester、NRLMSISE-00 或 1976 标准大气，其中 Harris–Priester 和 1976 标准大气的公式位于 `CommonAlgorithm.cpp` |
@@ -39,9 +39,12 @@ SGP4 固定采用 WGS72、改进模式和非交互解析，历元保留 JD 整�
 
 ### 从经典根数传播与反算
 
-经典根数顺序为 `(a, e, i, Ω, ω, M)`，其中 `a` 为米，角度为弧度。`CKepler::State(GM, elements, dt)` 支持自定义中心引力参数，`dt` 为相对历元的秒数。实例 `CKepler::CalPV(dt)` 缓存旋转和椭圆因子，使用地球 GM。`CJ2::CalPV(dt)` 在同一轨道平面计算上保留自己的 J2 漂移。三者共享私有 `EllipticPlaneState`，旋转仍由各调用方负责。
+经典根数顺序为 `(a, e, i, Ω, ω, M)`，其中 `a` 为米，角度为弧度，传播时间 `dt` 为相对历元的秒数。`CKepler::State`、`CKepler::CalPV` 和 `CJ2::CalPV` 共用 [PropagateEllipticState](Src/CommonAlgorithm.cpp)，从历元根数直接算出惯性系六维状态。每次调用都用相对历元的 `dt` 推进平近点角，解开普勒方程，计算轨道平面内的位置和速度，再把两者旋转到惯性系。`dt` 为零时直接使用初始平近点角。按任意顺序查询正、负时间不会累积上一次的传播结果。
 
-椭圆轨道的 `Elements(GM, PV)` 与 `ClassicalElements` 共用反算。近圆轨道保留偏心率与相位，赤道和逆行轨道通过轨道面投影计算纬度角。圆轨道、赤道轨道的部分角不唯一，应以根数重建的位置速度验证可逆性。`ClassicalElements` 另保留历史非椭圆分支，双位置 `Elements` 也独立保留，不能据此将椭圆 `State` 当作通用双曲线传播器。
+- 静态 `CKepler::State` 使用传入的中心引力参数和 `√((1−e)(1+e))`，只在传播时间非零时计算平均角速度。
+- 二体与 J2 实例由 `PrepareEllipticState` 用地球引力参数准备平均角速度、`√(1−e²)`、速度因子和六维状态缓冲区。`CKepler::CalPV` 使用平均角速度和预先缓存的四元数。`CJ2::CalPV` 传入修正后的平近点角速度和两项漂移率，传播时分别用 `Ω₀ + Ω̇ dt` 和 `ω₀ + ω̇ dt` 更新升交点赤经与近地点幅角。J2 仍采用原有的长期漂移近似。
+
+`Elements(GM, PV)` 和 `ClassicalElements` 通过 `StateToElements` 统一校验六维状态，分离位置和速度并计算地心距离、速度平方及半长轴倒数。前者沿用椭圆反算，后者在半长轴倒数为正时进入同一计算。近圆轨道保留偏心率与相位，赤道和逆行轨道通过轨道面投影计算纬度角。圆轨道、赤道轨道的部分角不唯一，应以根数重建的位置速度验证可逆性。`ClassicalElements` 的非椭圆反算与双位置 `Elements` 各自保留。`State` 只用于椭圆传播。
 
 `Classical2TLE` 按传入根数和 JD 历元生成文本，角度在写入固定列时归一化。当前没有自动将任意输入参考系转换为 TEME 的步骤。SGP4 读取的平均根数与普通二体瞬时根数也有各自的模型含义，生成文本不等于完成精密轨道拟合。
 
@@ -59,7 +62,7 @@ SGP4 固定采用 WGS72、改进模式和非交互解析，历元保留 JD 整�
 - `CCoorSys` 的日期参数按 UTC 输入，内部为岁差章动取 TT，为地球旋转取 UT1。MOD 和 TOD 分别使用 `iauPmat76` 与 `iauPnm80`。TEME 和 ECF 相关变换通过 `ProjectPrecessionNutation` 共用 IAU 1976/1980 模型及项目春分点修正。该函数调用四参数 `iauNut80`，保留月球升交点公式、`dpsi*cos(eps+deps)` 和 `-0.000009` 系数，不能直接换成 `iauEqeq94`。
 - J2000 与 GCRF 之间另有固定小角矩阵。ECF 路径使用现有岁差章动、地球自转和极移模型。调用时应遵循具体函数名，不能仅凭头文件中泛称 ECI 就将所有惯性参考架视为相同。
 - 日期相关旋转入口对 `dMJD < 1` 返回单位矩阵。八个向量转换入口共用 `TransformVectors`，先检查维数和输出空间，再通过 `CVecMat::CalReault` 对每组三分量施加相同旋转。六维输入只分别旋转位置和速度，不额外加入旋转参考系的速度导数项。
-- `CKepler::State` 和 `CJ2::CalPV` 共用轨道面状态计算及 `RotateOrbitalPlaneState`。J2 仍先计算角度漂移，二体实例的 `CKepler::CalPV` 复用固定姿态四元数。
+- `CKepler::State` 和 `CJ2::CalPV` 在共用传播函数内按原有 Z、X、Z 轴顺序构造旋转矩阵，直接用 SOFA `iauRxp` 原地旋转位置和速度，无需构造临时 `CMatrix`。二体实例走缓存的四元数路径。
 - 正角归一化使用 `iauAnp`。迭代残差仍保留有符号 `Modulo`，不能一概改成正角。
 
 `CIRESInfo` 是公报数据的统一持有者。`GetEarthOrientation` 从一条公报生成 UT1 MJD 和弧度极移，供 `GetUT1` 和 `EarthRotations` 使用，结果不跨调用缓存。`CCoorSys::TEME2ECF`、`CCoorSys::J20002ECF` 和混合星座 PDOP 使用同一份内部旋转实现，按需生成一套或两套矩阵。J2000 路径先算岁差章动，再将格林尼治平恒星时与春分点修正相加、归一化后旋转，最后施加极移。分两次旋转再相乘会改变舍入顺序，在卫星几何条件较差时可能放大 PDOP 偏差。
@@ -85,7 +88,7 @@ JPL DE 二进制文件由应用提供，`CJPLEphemeris` 只公开位置查询。
 | 资源 | 同步范围和调用约定 |
 | --- | --- |
 | `CSGP4` | `SetTLE` 使用局部可写缓冲区解析两行文本，解析成功后保留轨道记录。`CalPV` 将解析后的记录复制到本次传播的局部变量，同一份固定 TLE 可并发、乱序查询。设置新 TLE、销毁实例时需要独占。实例拥有原始记录指针，不要按值复制对象。 |
-| `CKepler`、`CJ2` | `CalPV` 返回实例内部状态的引用，各工作线程应独立构造传播器。 |
+| `CKepler`、`CJ2` | `CalPV` 返回实例内部状态的引用，下一次调用会覆盖内容。要保留多个时刻的结果，请按值复制。并发查询时各工作线程独立构造传播器。 |
 | `CJPLEphemeris` | 单例地址稳定。`Realse()` 关闭文件并清除初始化状态。打开、关闭、状态读取与完整位置查询互斥，保护文件指针和星历缓存。查询前后可能发生关闭，应直接检查本次结果。 |
 | `CIRESInfo` | 查询共享读锁，加载公报独占写锁。一次查询只能读取一版公报。 |
 | `CAtmosphere` | NRLMSISE-00 的输入准备、模型计算和输出读取共用一把锁，保护第三方内部的静态工作区。 |

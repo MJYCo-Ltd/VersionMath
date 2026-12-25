@@ -72,6 +72,12 @@ bool EmptySamples(const SatellitePos& samples)
     return samples.vJ2000.empty() && samples.vECF.empty() && samples.vLLA.empty() && samples.vTimes.empty();
 }
 
+Math::CVector KeplerState(const Kepler& elements)
+{
+    return Satellite::CKepler::State(GM_Earth,Math::CVector(elements.dA,elements.dE,elements.dI,
+                                                         elements.dRAAN,elements.dW,elements.dMA));
+}
+
 double BeijingMjd(const BJTime& time)
 {
     return Aerospace::CDate(time.nYear,time.uMonth,time.uDay,time.uHour,time.uMinute,
@@ -190,6 +196,37 @@ bool MathRegression()
     ok &= Check((m*invalidColumn).IsEmpty(), "Math rejects invalid matrix-vector shape");
     CVector invalidRow(1);
     ok &= Check((invalidRow*m).IsEmpty(), "Math rejects invalid vector-matrix shape");
+    const CVector addedRow(7,8,9);
+    CVector addedCol(2); addedCol(0)=10; addedCol(1)=11;
+    const double rowAfter[]={1,2,3,4,5,6,7,8,9},rowBefore[]={7,8,9,1,2,3,4,5,6};
+    const double colAfter[]={1,2,3,10,4,5,6,11},colBefore[]={10,1,2,3,11,4,5,6};
+    ok &= CheckMatrix(m & addedRow,CMatrix(rowAfter,3,3),"Math append row to rectangular matrix");
+    ok &= CheckMatrix(addedRow & m,CMatrix(rowBefore,3,3),"Math prepend row to rectangular matrix");
+    ok &= CheckMatrix(m | addedCol,CMatrix(colAfter,2,4),"Math append column to rectangular matrix");
+    ok &= CheckMatrix(addedCol | m,CMatrix(colBefore,2,4),"Math prepend column to rectangular matrix");
+    const double bottom[]={7,8,9,10,11,12},vertical[]={1,2,3,4,5,6,7,8,9,10,11,12};
+    const double side[]={7,8,9,10},horizontal[]={1,2,3,7,8,4,5,6,9,10};
+    ok &= CheckMatrix(m & CMatrix(bottom,2,3),CMatrix(vertical,4,3),"Math concatenate matrix rows with offset");
+    ok &= CheckMatrix(m | CMatrix(side,2,2),CMatrix(horizontal,2,5),"Math concatenate matrix columns with offset");
+    const CVector joins[]={addedCol & 12.0,9.0 & addedCol,addedCol & addedRow,
+                           CVector() & addedRow,addedRow & CVector(),CVector() & CVector()};
+    const double joinValues[][5]={{10,11,12},{9,10,11},{10,11,7,8,9},{7,8,9},{7,8,9},{0}};
+    const unsigned int joinSizes[]={3,3,5,3,3,0};
+    for(int n=0;n<6;++n)
+    {
+        ok &= Check(joins[n].Size()==joinSizes[n],"Math vector concatenation size including empty operands");
+        if(joins[n].Size()==joinSizes[n]) for(unsigned int j=0;j<joinSizes[n];++j)
+            ok &= CheckNear(joins[n](j),joinValues[n][j],0,"Math vector concatenation order");
+    }
+    const CVector emptyAppend=CVector() & 12.0,emptyPrepend=12.0 & CVector();
+    ok &= Check(emptyAppend.Size()==1 && emptyPrepend.Size()==1 &&
+                emptyAppend(0)==12 && emptyPrepend(0)==12 &&
+                (CMatrix() & CMatrix()).IsEmpty() && (CMatrix() | CMatrix()).IsEmpty(),
+                "Math concatenation of empty operands");
+    ok &= Check((m & addedCol).IsEmpty() && (addedCol & m).IsEmpty() &&
+                (m | addedRow).IsEmpty() && (addedRow | m).IsEmpty() &&
+                (m & CMatrix(1,2)).IsEmpty() && (m | CMatrix(3,1)).IsEmpty(),
+                "Math concatenation rejects incompatible shapes");
     CMatrix a(2,2), b(2,2);
     a(0,0)=1; a(0,1)=2; a(1,0)=3; a(1,1)=4;
     b(0,0)=2; b(0,1)=0; b(1,0)=1; b(1,1)=2;
@@ -373,6 +410,57 @@ bool GisRegression()
     ok &= CheckNear(x,6378137.0,1e-6,"GIS restored WGS84 semi-major axis");
     ok &= Check(GisMath::LBH2XYZ(0,halfPi,0,x,y,z),"GIS restored WGS84 polar conversion");
     ok &= CheckNear(z,6356752.314245179,1e-6,"GIS restored WGS84 semi-minor axis");
+    const Math::CVector geo(0.7,-0.4,123.0,-1.2,0.6,456.0);
+    Math::CVector cart(3),roundTrip(8),inPlaceGeo(geo);
+    cart=0; roundTrip=0;
+    roundTrip(6)=71; roundTrip(7)=72;
+    ok &= Check(GisMath::LBH2XYZ(geo,cart) && cart.Size()==6 &&
+                GisMath::XYZ2LBH(cart,roundTrip) && roundTrip.Size()==8 &&
+                GisMath::LBH2XYZ(inPlaceGeo,inPlaceGeo),"GIS batch conversion growth and aliasing");
+    if(cart.Size()==6 && roundTrip.Size()==8 && inPlaceGeo.Size()==6) for(int j=0;j<6;++j)
+    {
+        ok &= CheckNear(inPlaceGeo(j),cart(j),1e-7,"GIS in-place forward batch conversion");
+        ok &= CheckNear(roundTrip(j),geo(j),j%3==2?1e-4:1e-11,"GIS two-point geodetic round trip");
+    }
+    ok &= Check(roundTrip.Size()==8 && roundTrip(6)==71 && roundTrip(7)==72,"GIS conversion preserves output tail");
+    ok &= Check(GisMath::XYZ2LBH(inPlaceGeo,inPlaceGeo),"GIS in-place inverse batch conversion");
+    if(inPlaceGeo.Size()==6) for(int j=0;j<6;++j) ok &= CheckNear(inPlaceGeo(j),geo(j),j%3==2?1e-4:1e-11,"GIS in-place geodetic round trip");
+    const Math::CVector global(1,2,3,-4,5,-6);
+    Math::CVector local(3),restored(8),alias(global);
+    local=0; restored=0;
+    restored(6)=81; restored(7)=82;
+    ok &= Check(GisMath::GLOBAL2LOCAL(0.7,-0.4,global,local) && local.Size()==6 &&
+                GisMath::LOCAL2GLOBAL(0.7,-0.4,local,restored) &&
+                GisMath::GLOBAL2LOCAL(0.7,-0.4,alias,alias),"GIS frame batch growth and aliasing");
+    if(local.Size()==6 && restored.Size()==8 && alias.Size()==6) for(int point=0;point<2;++point)
+    {
+        const Math::CVector expected=GisMath::GLOBAL2LOCAL(0.7,-0.4)*global.slice(point*3,point*3+2);
+        for(int axis=0;axis<3;++axis)
+        {
+            const int j=point*3+axis;
+            ok &= CheckNear(local(j),expected(axis),1e-12,"GIS frame batch matches matrix");
+            ok &= CheckNear(alias(j),local(j),1e-12,"GIS in-place global-to-local batch");
+            ok &= CheckNear(restored(j),global(j),1e-12,"GIS frame batch round trip");
+        }
+    }
+    ok &= Check(restored.Size()==8 && restored(6)==81 && restored(7)==82,"GIS frame preserves output tail");
+    ok &= Check(GisMath::LOCAL2GLOBAL(0.7,-0.4,alias,alias),"GIS in-place local-to-global batch");
+    if(alias.Size()==6) for(int j=0;j<6;++j) ok &= CheckNear(alias(j),global(j),1e-12,"GIS in-place frame round trip");
+    Math::CVector invalid(4),untouched(3); untouched=99;
+    ok &= Check(!GisMath::LBH2XYZ(invalid,untouched) && !GisMath::XYZ2LBH(invalid,untouched) &&
+                !GisMath::GLOBAL2LOCAL(0,0,invalid,untouched) && !GisMath::LOCAL2GLOBAL(0,0,invalid,untouched) &&
+                untouched.Size()==3 && untouched(0)==99 && untouched(1)==99 && untouched(2)==99,
+                "GIS rejects incomplete triples without changing output");
+    double endLon=0,endLat=0,endHeight=0,endX=0,endY=0,endZ=0;
+    ok &= Check(GisMath::GeoCalEndGeo(0,0,0,halfPi,0,1000,endLon,endLat,endHeight)==0 &&
+                GisMath::XYZCalEndXYZ(6378137,0,0,halfPi,0,1000,endX,endY,endZ)==0,
+                "GIS eastward straight-line endpoints");
+    ok &= CheckNear(endLon,std::atan2(1000.0,6378137.0),1e-12,"GIS eastward endpoint longitude");
+    ok &= CheckNear(endLat,0,1e-12,"GIS eastward endpoint latitude");
+    ok &= CheckNear(endHeight,std::hypot(6378137.0,1000.0)-6378137.0,1e-6,"GIS eastward endpoint height");
+    ok &= CheckNear(endX,6378137,1e-7,"GIS eastward Cartesian endpoint X");
+    ok &= CheckNear(endY,1000,1e-7,"GIS eastward Cartesian endpoint Y");
+    ok &= CheckNear(endZ,0,1e-7,"GIS eastward Cartesian endpoint Z");
     return ok;
 }
 
@@ -425,6 +513,19 @@ bool GisOffsetRegression()
 
 bool J2KeplerRegression()
 {
+    const Math::CVector unitOrbit(1,0,0,0,0,0);
+    const Math::CVector quarter=Satellite::CKepler::State(1.0,unitOrbit,DPI/2);
+    bool ok=Check(quarter.Size()==6,"Satellite custom-GM quarter-period state dimensions");
+    const double quarterExpected[]={0,1,0,-1,0,0};
+    if(quarter.Size()==6) for(int axis=0;axis<6;++axis)
+        ok &= CheckNear(quarter(axis),quarterExpected[axis],1e-12,"Satellite custom-GM analytic quarter-period state");
+    const Math::CVector hyperbolic=Satellite::CKepler::ClassicalElements(1.0,Math::CVector(1,0,0,0,1,std::sqrt(2.0)));
+    ok &= Check(hyperbolic.Size()==6,"Satellite hyperbolic element dimensions");
+    if(hyperbolic.Size()==6)
+    {
+        ok &= CheckNear(hyperbolic(0),-1,1e-12,"Satellite hyperbolic semi-major axis");
+        ok &= CheckNear(hyperbolic(1),2,1e-12,"Satellite hyperbolic eccentricity");
+    }
     const double a=7000000,e=0.001,i=0.4,raan=0.7,peri=0.3,mean=1.1;
     const Math::CVector elements(a,e,i,raan,peri,mean);
     Satellite::CJ2 j2(a,e,i,raan,mean,peri);
@@ -432,7 +533,7 @@ bool J2KeplerRegression()
     const Math::CVector atEpochJ2=j2.CalPV(0);
     const Math::CVector atEpochKepler=kepler.CalPV(0);
     const Math::CVector stateAtEpoch=Satellite::CKepler::State(GM_Earth,elements);
-    bool ok=Check(atEpochJ2.Size()==6 && atEpochKepler.Size()==6 && stateAtEpoch.Size()==6,
+    ok &= Check(atEpochJ2.Size()==6 && atEpochKepler.Size()==6 && stateAtEpoch.Size()==6,
                   "Satellite J2/Kepler epoch state dimensions");
     if(atEpochJ2.Size()==6 && atEpochKepler.Size()==6 && stateAtEpoch.Size()==6)
         for(int i=0;i<6;++i)
@@ -450,6 +551,45 @@ bool J2KeplerRegression()
                     "Satellite J2 perturbation differs after epoch");
     }
     else ok &= Check(false,"Satellite J2/Kepler propagated state dimensions");
+    const Math::CVector earlier=kepler.CalPV(-1234.5);
+    const Math::CVector expectedEarlier=Satellite::CKepler::State(GM_Earth,elements,-1234.5);
+    const Math::CVector rebuilt=Satellite::CKepler::State(GM_Earth,Satellite::CKepler::ClassicalElements(GM_Earth,earlier));
+    ok &= Check(earlier.Size()==6 && expectedEarlier.Size()==6 && rebuilt.Size()==6,"Satellite negative-time Kepler state dimensions");
+    if(earlier.Size()==6 && expectedEarlier.Size()==6 && rebuilt.Size()==6) for(int axis=0;axis<6;++axis)
+    {
+        ok &= CheckNear(earlier(axis),expectedEarlier(axis),1e-6,"Satellite negative-time Kepler propagation agrees with State");
+        ok &= CheckNear(rebuilt(axis),earlier(axis),axis<3?1e-2:1e-5,"Satellite propagated state valid reverse conversion");
+    }
+    const Math::CVector* j2Reference=&j2.CalPV(0);
+    const Math::CVector* keplerReference=&kepler.CalPV(0);
+    const Math::CVector j2Earlier=j2.CalPV(-1234.5);
+    for(double dt : {3600.0,0.0,-1234.5,0.0})
+    {
+        const Math::CVector& currentJ2=j2.CalPV(dt);
+        const Math::CVector& currentKepler=kepler.CalPV(dt);
+        ok &= Check(&currentJ2==j2Reference && &currentKepler==keplerReference,
+                    "Satellite J2 and Kepler reuse returned state references");
+        ok &= Check(currentJ2.Size()==6 && currentKepler.Size()==6,"Satellite non-monotonic propagation state dimensions");
+        if(currentJ2.Size()!=6 || currentKepler.Size()!=6) continue;
+        const Math::CVector& expectedKepler=dt==0 ? atEpochKepler : dt==3600 ? keplerLater : earlier;
+        const Math::CVector& expectedJ2=dt==0 ? atEpochJ2 : dt==3600 ? j2Later : j2Earlier;
+        ok &= Check(expectedKepler.Size()==6 && expectedJ2.Size()==6,"Satellite saved propagation state dimensions");
+        for(int axis=0;axis<6;++axis)
+        {
+            if(expectedKepler.Size()==6)
+                ok &= CheckNear(currentKepler(axis),expectedKepler(axis),1e-6,"Satellite Kepler repeated time and epoch restoration");
+            if(expectedJ2.Size()==6)
+                ok &= CheckNear(currentJ2(axis),expectedJ2(axis),1e-6,"Satellite J2 repeated time and epoch restoration");
+        }
+        const double radius=currentJ2.slice(0,2).Length(),speed=currentJ2.slice(3,5).Length();
+        ok &= Check(radius>=a*(1-e)-1e-6 && radius<=a*(1+e)+1e-6,
+                    "Satellite secular J2 radius remains between apsides");
+        ok &= CheckNear(speed*speed/2-GM_Earth/radius,-GM_Earth/(2*a),1e-5,
+                        "Satellite secular J2 preserves orbital specific energy");
+    }
+    const Math::CVector shortPv(5);
+    ok &= Check(Satellite::CKepler::Elements(GM_Earth,shortPv).IsEmpty() &&
+                Satellite::CKepler::ClassicalElements(GM_Earth,shortPv).IsEmpty(),"Satellite short PV rejected by element conversions");
     return ok;
 }
 
@@ -698,6 +838,26 @@ bool SatelliteRegression()
                 "Satellite TwoBody same start and end");
     ok &= Check(SGP4(start,start,60000,near1,near2,instantSgp4) && instantSgp4.vTimes.size()==1,
                 "Satellite SGP4 same start and end");
+    const BJTime fractionalStart(2000,6,28,2,50,0,125),fractionalEnd(2000,6,28,2,52,30,875);
+    for(int model=0;model<2;++model)
+    {
+        SatellitePos fractional;
+        fractional.stStart=fractionalStart; fractional.stEnd=fractionalEnd;
+        const bool sampled=model==0 ? TwoBody(fractional.stStart,fractional.stEnd,60,orbit,fractional) :
+            SGP4(fractional.stStart,fractional.stEnd,60000,near1,near2,fractional);
+        ok &= Check(sampled && fractional.vTimes.size()==4 && fractional.vJ2000.size()==4 &&
+                    fractional.vECF.size()==4 && fractional.vLLA.size()==4,
+                    "Satellite millisecond offsets track with aliased input calendars");
+        if(sampled && fractional.vTimes.size()==4)
+        {
+            const double offsets[]={0,60,120,150.75};
+            for(int sample=0;sample<4;++sample)
+                ok &= CheckNear((fractional.vTimes[sample]-BeijingMjd(fractionalStart))*86400.0,
+                                offsets[sample],0.001,"Satellite fractional sampling grid and clipped endpoint");
+            ok &= CheckNear(BeijingMjd(fractional.stStart),BeijingMjd(fractionalStart),1e-10,"Satellite preserves fractional start calendar");
+            ok &= CheckNear(BeijingMjd(fractional.stEnd),BeijingMjd(fractionalEnd),1e-10,"Satellite preserves fractional end calendar");
+        }
+    }
 
     Satellite_Element tleSeed{};
     tleSeed.elemType=SAT_TLE;
@@ -719,10 +879,32 @@ bool SatelliteRegression()
     origins[1].stKepler=orbit;
     origins[2].elemType=SAT_PV;
     origins[2].stSatPV.stEpoch=start;
-    const Math::CVector pvState=Satellite::CKepler::State(GM_Earth,
-        Math::CVector(orbit.dA,orbit.dE,orbit.dI,orbit.dRAAN,orbit.dW,orbit.dMA));
+    const Math::CVector pvState=KeplerState(orbit);
     origins[2].stSatPV.stPV.stP={pvState(0),pvState(1),pvState(2)};
     origins[2].stSatPV.stPV.stV={pvState(3),pvState(4),pvState(5)};
+    const std::vector<Satellite_Element> keplerPlanes=CreateConstellatoryBase(origins[1],2,1,0.2,0.6);
+    const std::vector<Satellite_Element> pvPlanes=CreateConstellatoryBase(origins[2],2,1,0.2,0.6);
+    ok &= Check(keplerPlanes.size()==2 && pvPlanes.size()==2,"Satellite Kepler and PV constellation plane counts");
+    if(keplerPlanes.size()==2 && pvPlanes.size()==2)
+    {
+        const Satellite_Element& secondKepler=keplerPlanes[1];
+        const Satellite_Element& secondPv=pvPlanes[1];
+        ok &= Check(secondKepler.elemType==SAT_TWOBODY && secondPv.elemType==SAT_PV,
+                    "Satellite constellation preserves Kepler and PV template types");
+        ok &= CheckNear(secondKepler.stKepler.dRAAN,orbit.dRAAN+0.6,1e-12,"Satellite second plane RAAN increment");
+        ok &= CheckNear(secondKepler.stKepler.dMA,orbit.dMA+0.2,1e-12,"Satellite second plane phase increment");
+        Kepler expectedPlane=orbit;
+        expectedPlane.dRAAN+=0.6; expectedPlane.dMA+=0.2;
+        const Math::CVector expected=KeplerState(expectedPlane),actual=KeplerState(secondKepler.stKepler);
+        const PV& pv=secondPv.stSatPV.stPV;
+        const Math::CVector actualPv(pv.stP.dX,pv.stP.dY,pv.stP.dZ,pv.stV.dX,pv.stV.dY,pv.stV.dZ);
+        ok &= Check(actual.Size()==6 && expected.Size()==6,"Satellite second constellation plane state dimensions");
+        if(actual.Size()==6 && expected.Size()==6) for(int axis=0;axis<6;++axis)
+        {
+            ok &= CheckNear(actual(axis),expected(axis),axis<3?0.02:1e-5,"Satellite second Kepler plane physical state");
+            ok &= CheckNear(actualPv(axis),actual(axis),axis<3?0.02:1e-5,"Satellite second PV and Kepler planes equivalent physical states");
+        }
+    }
     for(const Satellite_Element& origin:origins)
     {
         const Kepler inserted=InsertOribit(origin,0.2,start);
@@ -730,6 +912,19 @@ bool SatelliteRegression()
         ok &= Check(std::isfinite(inserted.dA) && inserted.dA>0 && derivatives.size()==1 &&
                     std::isfinite(derivatives[0].dA) && derivatives[0].dA>0,
                     "Satellite insert orbit and derived orbit for TLE/Kepler/PV");
+    }
+    const std::vector<Kepler> zeroDistance=CallDeribs(4,start,origins[1],0);
+    ok &= Check(zeroDistance.size()==4,"Satellite zero-distance derived orbit count");
+    const double sourceSpeed=pvState.slice(3,5).Length();
+    for(const Kepler& derivative:zeroDistance)
+    {
+        const Math::CVector rebuilt=KeplerState(derivative);
+        ok &= Check(rebuilt.Size()==6,"Satellite derived orbit rebuild dimensions");
+        if(rebuilt.Size()!=6) continue;
+        for(int axis=0;axis<3;++axis)
+            ok &= CheckNear(rebuilt(axis),pvState(axis),0.02,"Satellite zero-distance derivation preserves every position");
+        ok &= CheckNear(rebuilt.slice(3,5).Length(),
+                        sourceSpeed,1e-5,"Satellite derived orbit preserves speed across random directions");
     }
     Satellite_Element badTle=tleSeed;
     badTle.stTLE.sLine1="bad";
@@ -994,8 +1189,7 @@ bool ToolkitRegression()
     const double turn=0.23,speed=std::sqrt(100.0*100+7200.0*7200+1300.0*1300);
     const double tangentialSpeed=std::sqrt(7200.0*7200+1300.0*1300);
     const Kepler inserted=InsertOribit(original,turn);
-    const Math::CVector state=Satellite::CKepler::State(GM_Earth,
-        Math::CVector(inserted.dA,inserted.dE,inserted.dI,inserted.dRAAN,inserted.dW,inserted.dMA));
+    const Math::CVector state=KeplerState(inserted);
     ok &= Check(state.Size()==6,"Toolkit PV insert orbit returns reconstructible elements");
     if(state.Size()==6)
     {
@@ -1014,8 +1208,7 @@ bool ToolkitRegression()
     sameEpoch.stSatPV.stEpoch=BJTime(2023,2,25,8,0,0,0);
     sameEpoch.stSatPV.stPV=original;
     const Kepler dated=InsertOribit(sameEpoch,turn,sameEpoch.stSatPV.stEpoch);
-    const Math::CVector datedState=Satellite::CKepler::State(GM_Earth,
-        Math::CVector(dated.dA,dated.dE,dated.dI,dated.dRAAN,dated.dW,dated.dMA));
+    const Math::CVector datedState=KeplerState(dated);
     ok &= Check(datedState.Size()==6 && state.Size()==6,"Toolkit PV insert agrees with dated SAT_PV overload");
     if(datedState.Size()==6 && state.Size()==6)
         for(int i=0;i<6;++i) ok &= CheckNear(datedState(i),state(i),i<3?1e-4:1e-5,"Toolkit PV insert same-epoch overload state");

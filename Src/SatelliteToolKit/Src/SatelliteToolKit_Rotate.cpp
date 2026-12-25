@@ -23,14 +23,9 @@ Kepler InsertOrbit(const Math::CVector& vECI, double dAngle, const BJTime& stEpo
     if (!SatelliteBodyFrame(vECI,frame,&dVelocityLength))
         return tmpKepler;
 
-    Math::CVector vLocal = Math::CVector(1,0,0) * Math::CVecMat::R_z(dAngle);
-    Math::CVector vGlobal = vLocal * frame;
-    vGlobal.Normalize();
-    Math::CVector vNewV = dVelocityLength * vGlobal;
+    const Math::CVector vGlobal = SatelliteToolKitDetail::OrbitDirection(frame,dAngle);
     Math::CVector vAdjustedECI(vECI);
-    vAdjustedECI(3) = vNewV(0);
-    vAdjustedECI(4) = vNewV(1);
-    vAdjustedECI(5) = vNewV(2);
+    SatelliteToolKitDetail::SetOrbitVelocity(vAdjustedECI,vGlobal,dVelocityLength);
 
     const Math::CVector vKepler = Satellite::CKepler::ClassicalElements(GM_Earth, vAdjustedECI);
     if (vKepler.Size() != 6)

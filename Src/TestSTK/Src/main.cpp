@@ -8,6 +8,7 @@
 #include <chrono>
 #include <cstdlib>
 #include <limits>
+#include <memory>
 
 #include <VersionMathCommon.h>
 #include <Math/Vector.h>
@@ -29,19 +30,20 @@ std::vector<Satellite_Element> CreatePdopMEOConstellation(const BJTime& epoch);
 std::vector<Satellite_Element> CreatePdopMixedConstellation(const BJTime& epoch);
 std::vector<Period> SampleTleVisibility(ShapeType shape,double halfAngle);
 
-static int RunPdopBenchmark(int argc, char *argv[])
+static int RunBenchmark(int argc, char *argv[])
 {
     const bool printSamples=argc>2 && std::string(argv[argc-1])=="--samples";
     if(printSamples) --argc;
     int repeats = 5;
     int minutes = 240;
     const std::string mode=argc>4 ? argv[4] : "pdop";
+    const bool orbital=mode=="kepler" || mode=="j2";
     if(argc > 2) repeats = std::atoi(argv[2]);
     if(argc > 3) minutes = std::atoi(argv[3]);
     if(repeats < 1 || repeats > 100 || minutes < 1 || minutes > 1440 ||
-       (mode!="pdop" && mode!="mixed" && mode!="visible") || argc>6)
+       (mode!="pdop" && mode!="mixed" && mode!="visible" && !orbital) || argc>6 || (orbital && argc>5))
     {
-        std::cerr << "Usage: --benchmark [repeats 1..100] [minutes 1..1440] [pdop|mixed|visible] [dataRoot] [--samples]\n";
+        std::cerr << "Usage: --benchmark [repeats 1..100] [minutes 1..1440] [pdop|mixed|visible|kepler|j2] [dataRoot (pdop/mixed/visible only)] [--samples]\n";
         return 2;
     }
     if(argc>5)
@@ -49,20 +51,46 @@ static int RunPdopBenchmark(int argc, char *argv[])
         std::string error;
         if(!InitSatelliteToolKit(argv[5],error)) { std::cerr << "FAIL: benchmark data: " << error << '\n'; return 1; }
     }
-    GisMath::InitGis(GisMath::WGS_84);
     const BJTime start(2024,1,1,12,0,0,0);
-    const Aerospace::CDate normalized(start.nYear,start.uMonth,start.uDay,
+    BJTime end;
+    std::vector<Satellite_Element> sats;
+    if(!orbital)
+    {
+        GisMath::InitGis(GisMath::WGS_84);
+        const Aerospace::CDate normalized(start.nYear,start.uMonth,start.uDay,
                                       start.uHour,start.uMinute,start.uSecond,Aerospace::BJ);
-    const Aerospace::CDate finish(normalized.GetMJD()+minutes/1440.0,Aerospace::BJ);
-    int year,month,day,hour,minute; double second;
-    finish.GetDate(year,month,day,hour,minute,second);
-    const BJTime end(year,month,day,hour,minute,static_cast<unsigned int>(second),
+        const Aerospace::CDate finish(normalized.GetMJD()+minutes/1440.0,Aerospace::BJ);
+        int year,month,day,hour,minute; double second;
+        finish.GetDate(year,month,day,hour,minute,second);
+        end=BJTime(year,month,day,hour,minute,static_cast<unsigned int>(second),
                      static_cast<unsigned int>((second-static_cast<int>(second))*1000));
-    const std::vector<Satellite_Element> sats=mode=="visible" ? std::vector<Satellite_Element>() :
+        sats=mode=="visible" ? std::vector<Satellite_Element>() :
         mode=="mixed" ? CreatePdopMixedConstellation(start) : CreatePdopMEOConstellation(start);
-    if(mode!="visible" && sats.size()!=(mode=="mixed" ? 25u : 24u)) { std::cerr << "FAIL: benchmark constellation\n"; return 1; }
+        if(mode!="visible" && sats.size()!=(mode=="mixed" ? 25u : 24u)) { std::cerr << "FAIL: benchmark constellation\n"; return 1; }
+    }
+    std::unique_ptr<Satellite::CKepler> kepler;
+    std::unique_ptr<Satellite::CJ2> j2;
+    if(mode=="kepler") kepler.reset(new Satellite::CKepler(7000000,0.001,0.4,0.7,1.1,0.3));
+    if(mode=="j2") j2.reset(new Satellite::CJ2(7000000,0.001,0.4,0.7,1.1,0.3));
     const Pos station={-70.0,40.0,0.0};
+    const size_t expected=orbital ? static_cast<size_t>(2*minutes+1)*6 :
+        mode=="visible" ? 30u : static_cast<size_t>(minutes+1);
+    const auto validValue=[&](double value) {
+        return std::isfinite(value) && (orbital || mode=="visible" || value>0.0);
+    };
     const auto sample=[&]() {
+        if(orbital)
+        {
+            std::vector<double> values;
+            values.reserve(expected);
+            for(int minute=-minutes;minute<=minutes;++minute)
+            {
+                const Math::CVector& pv=kepler ? kepler->CalPV(minute*60.0) : j2->CalPV(minute*60.0);
+                if(pv.Size()!=6) return std::vector<double>();
+                for(int axis=0;axis<6;++axis) values.push_back(pv(axis));
+            }
+            return values;
+        }
         if(mode!="visible") return CalPDOP(sats,start,end,60,station);
         std::vector<double> values;
         for(ShapeType shape:{eEllipse,eRectangle})
@@ -78,11 +106,10 @@ static int RunPdopBenchmark(int argc, char *argv[])
         }
         return values;
     };
-    const size_t expected=mode=="visible" ? 30u : static_cast<size_t>(minutes+1);
     const std::vector<double> warm=sample();
     if(warm.size()!=expected) { std::cerr << "FAIL: benchmark warmup sample count " << warm.size() << " expected " << expected << '\n'; return 1; }
     for(size_t i=0;i<warm.size();++i)
-        if(!std::isfinite(warm[i]) || (mode!="visible" && warm[i]<=0.0))
+        if(!validValue(warm[i]))
         { std::cerr << "FAIL: benchmark warmup invalid value at sample " << i << '\n'; return 1; }
     std::vector<double> durations;
     double checksum=0.0;
@@ -95,7 +122,7 @@ static int RunPdopBenchmark(int argc, char *argv[])
         checksum=0.0;
         for(size_t i=0;i<values.size();++i)
         {
-            if(!std::isfinite(values[i]) || (mode!="visible" && values[i]<=0.0) || std::fabs(values[i]-warm[i])>1e-9)
+            if(!validValue(values[i]) || std::fabs(values[i]-warm[i])>1e-9)
             { std::cerr << "FAIL: benchmark invalid or inconsistent value at sample " << i << '\n'; return 1; }
             checksum += mode=="visible" ? (i+1)*values[i] : values[i];
         }
@@ -106,6 +133,7 @@ static int RunPdopBenchmark(int argc, char *argv[])
     const double median=durations.size()%2 ? durations[middle] : (durations[middle-1]+durations[middle])/2.0;
     std::cout << std::setprecision(17);
     if(mode=="visible") std::cout << "VisiblePeriod benchmark: shapes=2";
+    else if(orbital) std::cout << mode << " benchmark: states=" << 2*minutes+1;
     else std::cout << "PDOP benchmark: sats=" << sats.size();
     std::cout << " samples=" << expected << " repeats=" << repeats;
     if(mode!="visible") std::cout << " minutes=" << minutes;
@@ -116,13 +144,13 @@ static int RunPdopBenchmark(int argc, char *argv[])
         for(size_t i=0;i<warm.size();++i) std::cout << (i ? " " : "") << warm[i];
         std::cout << '\n';
     }
-    CloseSatelliteToolKit();
+    if(!orbital) CloseSatelliteToolKit();
     return 0;
 }
 
 int main(int argc, char *argv[])
 {
-    if(argc >= 2 && string(argv[1]) == "--benchmark") return RunPdopBenchmark(argc,argv);
+    if(argc >= 2 && string(argv[1]) == "--benchmark") return RunBenchmark(argc,argv);
     if(argc >= 2 && string(argv[1]) == "--regression")
     {
         const string dataRoot = argc >= 3 ? argv[2] : string();

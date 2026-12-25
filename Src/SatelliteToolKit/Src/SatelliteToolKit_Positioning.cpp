@@ -126,8 +126,9 @@ std::vector<double> CalPDOP(const std::vector<Satellite_Element>& satellites,
             Math::CMatrix normal(4,4);
             Math::CVector teme, direction(3);
             for (size_t index=first; index<last; ++index) {
-                const double mjd = grid.Mjd(index);
-                const double elapsed = grid.Elapsed(index);
+                const auto time = grid.Sample(index);
+                const double mjd = time.mjd;
+                const double elapsed = time.elapsed;
                 double temeMatrix[3][3], j2000Matrix[3][3];
                 SatelliteDetail::EarthRotations(mjd,needsTeme ? temeMatrix : nullptr,
                                                needsJ2000 ? j2000Matrix : nullptr);

@@ -32,7 +32,9 @@
 
 首次使用时，模块用 `geod_init` 一次构造五个只读椭球，默认选用 WGS84。`InitGis` 原子切换进程共享的当前椭球。`iauGd2gce` 和 `iauGc2gde` 读取同一组 `a、f`，地球求交读取 `a、b`，测地线和面积直接使用整个对象。
 
-一次批量经纬高转换只读取一次当前椭球，切换不会使同一批点混用两套参数。不同调用之间仍可能切换。跨多个接口的任务若要求使用同一基准，应先选好椭球，在任务结束后再切换。不同线程不能独立指定各自的进程默认值。
+`LBH2XYZ` 与 `XYZ2LBH` 的向量重载共用 `ConvertCoordinates`，每批开始时只读取一次当前椭球，切换不会使同一批点混用两套参数。不同调用之间仍可能切换。跨多个接口的任务若要求使用同一基准，应先选好椭球，在任务结束后再切换。不同线程不能独立指定各自的进程默认值。
+
+`GLOBAL2LOCAL` 与 `LOCAL2GLOBAL` 的向量重载共用 `TransformCoordinates`，分别选取正向或逆向矩阵，调用 Math 的 `CVecMat::IsValid` 和 `CalReault`。这两组批量接口都支持原地转换。输出较短时按需扩容，较长时保留末尾未使用的分量。
 
 | 枚举 | 参数来源 |
 | --- | --- |
@@ -54,9 +56,11 @@
 
 [地面站可见性判断](../SatelliteToolKit/Src/SatelliteToolKit_Visible.cpp) 使用这条路径。如果起点是 TLE 传播得到的 TEME 坐标，先用 [Satellite 的坐标变换](../Satellite/README.md) 转到地固系。
 
-### 有姿态的局部偏移
+### 方向、偏移与终点
 
-`GeoCalEndGeo` 和 `CalAzElGeo` 的带滚转角重载处理三轴偏移。正算先按 `R_z(azim) R_x(-elev) R_y(-roll)` 旋转偏移，再转到地固系并加上站点位置。反算先求两点地固坐标差，再用 `GLOBAL2LOCAL` 和姿态矩阵的转置还原偏移。零姿态下，输入东向 100 米应还原为局部向量 `(100, 0, 0)`。
+普通 `GeoCalEndGeo` 和 `XYZCalEndXYZ` 共用 `AzElToLocal`。方位角从北向东为正，输入球坐标函数时换为 `π/2 − 方位角`，角度用弧度，斜距用米。两者和带姿态的重载都通过 `LocalOffsetEndXYZ` 将东、北、天偏移转到地固系，加上起点位置。地理坐标的两个重载由 `GeoEndFromLocal` 用同一椭球完成起点正算和终点反算。
+
+`GeoCalEndGeo` 和 `CalAzElGeo` 的带滚转角重载处理三轴偏移。正算按 `R_z(azim) R_x(-elev) R_y(-roll)` 旋转偏移，得到上述东、北、天分量。反算先求两点地固坐标差，再用 `GLOBAL2LOCAL` 和姿态矩阵的转置还原偏移。零姿态下，输入东向 100 米应还原为局部向量 `(100, 0, 0)`。
 
 ## 使用边界
 
@@ -64,4 +68,4 @@
 - `CalBaiserF` 的第二个方位遵循 [geod_inverse](Inc/geodesic.h) 的终点前进方向。需要从终点指向起点的方位时，可交换起终点后读取第一个方位。
 - 射线求交主要用于从椭球外部向地面投射。起点在椭球内部时，当前选根逻辑可能取到反方向的交点。判断两点间的遮挡还要比较交点距离与线段长度，见 [InsertEllipseEarth](../SatelliteToolKit/Src/SatelliteToolKitCommon.cpp)。
 
-[回归测试](../TestSTK/Src/Regression.cpp) 中的 `GisRegression` 覆盖五种椭球、批量坐标、赤道弧长、极轴和测地线正反算，`GisOffsetRegression` 覆盖零姿态与非零姿态的偏移往返。
+[回归测试](../TestSTK/Src/Regression.cpp) 中的 `GisRegression` 覆盖五种椭球、批量原地转换、赤道正东直线终点、赤道弧长、极轴和测地线正反算，`GisOffsetRegression` 覆盖零姿态与非零姿态的偏移往返。

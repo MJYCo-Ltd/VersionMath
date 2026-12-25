@@ -1,6 +1,5 @@
 ﻿#include <VersionMathCommon.h>
 #include <Satellite/J2.h>
-#include <Satellite/Kepler.h>
 #include "CommonAlgorithm.h"
 
 using namespace Satellite;
@@ -8,41 +7,18 @@ using namespace Satellite;
 CJ2::CJ2(double dA, double dE, double dI, double dRAAN, double dMA, double dAP)
     :m_dA(dA),m_dE(dE),m_dI(dI),m_dRAAN(dRAAN),m_dMA(dMA),m_dAP(dAP)
 {
-    m_dN=sqrt(GM_Earth/(m_dA*m_dA*m_dA));
-    m_dFac = sqrt(1.0-m_dE*m_dE);
-    m_dV = sqrt(GM_Earth*m_dA);
-    m_vPV.Resize(6);
+    PrepareEllipticState(m_dA,m_dE,m_dN,m_dFac,m_dV,m_vPV);
 
-
-    dRAAN = cos(m_dI);
-    dE = 4*m_dA*m_dA*m_dFac*m_dFac*m_dFac*m_dFac;
-    dA = 3*DJ2*m_dN*R_Earth*R_Earth/dE;
-    m_dOmega = -2*dA*dRAAN;
-    m_dW = dA*(5*dRAAN*dRAAN-1);
-    m_domega = m_dN + dA*(3*dRAAN*dRAAN-1)*m_dFac;
+    const double cosInclination = cos(m_dI);
+    const double denominator = 4*m_dA*m_dA*m_dFac*m_dFac*m_dFac*m_dFac;
+    const double drift = 3*DJ2*m_dN*R_Earth*R_Earth/denominator;
+    m_dOmega = -2*drift*cosInclination;
+    m_dW = drift*(5*cosInclination*cosInclination-1);
+    m_domega = m_dN + drift*(3*cosInclination*cosInclination-1)*m_dFac;
 }
 
 const Math::CVector &CJ2::CalPV(double dT)
 {
-    double dM,dE;
-    /// 计算平近点角位置
-    if (0.0 == dT)
-    {
-        dM = m_dMA;
-    }
-    else
-    {
-        dM = m_dMA + m_domega*dT;
-    };
-
-    /// 计算偏近点角
-    dE  = CKepler::EccAnom(dM,m_dE);
-
-    EllipticPlaneState(m_dA,m_dE,m_dFac,m_dV,dE,m_vPV);
-
-    double omega = m_dAP + m_dW*dT;
-    double Omega = m_dRAAN + m_dOmega * dT;
-    RotateOrbitalPlaneState(m_dI,Omega,omega,m_vPV);
-
-    return(m_vPV);
+    return PropagateEllipticState({m_dA,m_dE,m_dFac,m_dV,m_dMA,m_domega},
+                           {nullptr,m_dI,m_dRAAN,m_dAP,m_dOmega,m_dW},dT,m_vPV);
 }

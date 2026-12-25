@@ -19,16 +19,20 @@ using namespace Satellite;
 using namespace Aerospace;
 
 namespace {
+Math::CVector OrbitElements(const Satellite_Element& elements)
+{
+    return elements.elemType == SAT_PV
+        ? CKepler::ClassicalElements(GM_Earth,SatelliteToolKitDetail::PVToVector(elements.stSatPV.stPV))
+        : SatelliteToolKitDetail::KeplerToVector(elements.stKepler);
+}
+
 // Both propagators use one integer millisecond grid, including the end once.
 // Publish only complete results so a failed call never exposes stale samples.
 template<class Propagate>
-bool SampleOrbit(BJTime start, BJTime end, unsigned int stepMs,
+bool SampleOrbit(BJTime start, BJTime end, const SatelliteToolKitDetail::MillisecondGrid& grid,
                  SatellitePos& output, Propagate propagate)
 {
     output = SatellitePos{};
-    SatelliteToolKitDetail::MillisecondGrid grid;
-    if (!SatelliteToolKitDetail::PrepareGrid(start,end,stepMs,grid))
-        return false;
     const size_t size = grid.count;
     SatellitePos result{};
     if (size > result.vTimes.max_size() || size > result.vJ2000.max_size() ||
@@ -36,16 +40,17 @@ bool SampleOrbit(BJTime start, BJTime end, unsigned int stepMs,
         return false;
     result.stStart = start;
     result.stEnd = end;
-    result.uStepMs = stepMs;
+    result.uStepMs = grid.stepMs;
     result.vTimes.resize(size);
     result.vJ2000.resize(size);
     result.vECF.resize(size);
     result.vLLA.resize(size);
     for (size_t i=0; i<size; ++i)
     {
-        const double mjd = grid.Mjd(i);
+        const auto time = grid.Sample(i);
+        const double mjd = time.mjd;
         CVector j2000, ecf;
-        if (!propagate(mjd,grid.Elapsed(i),j2000,ecf) ||
+        if (!propagate(mjd,time.elapsed,j2000,ecf) ||
             j2000.Size() != 6 || ecf.Size() != 6)
             return false;
         for (int j=0; j<6; ++j)
@@ -65,9 +70,10 @@ bool SampleOrbit(BJTime start, BJTime end, unsigned int stepMs,
 }
 }
 
-double SatelliteToolKitDetail::MillisecondGrid::Mjd(size_t index) const
+SatelliteToolKitDetail::MillisecondGrid::Time SatelliteToolKitDetail::MillisecondGrid::Sample(size_t index) const
 {
-    return index == count-1 ? endMjd : startMjd + Elapsed(index)*SECDAY;
+    const double elapsed = (index == count-1 ? durationMs : static_cast<long long>(index)*stepMs)/1000.0;
+    return {index == count-1 ? endMjd : startMjd + elapsed*SECDAY,elapsed};
 }
 
 bool SatelliteToolKitDetail::PrepareGrid(const BJTime& start, const BJTime& end,
@@ -106,35 +112,25 @@ bool SatelliteToolKitDetail::PrepareTwoBody(const Kepler& elements, double start
     return true;
 }
 
-bool SatelliteToolKitDetail::TwoBodyMilliseconds(const BJTime& start, const BJTime& end,
-                                                unsigned int stepMs, const Kepler& elements,
-                                                SatellitePos& output)
+/// Public TwoBody takes seconds; the grid uses milliseconds.
+bool TwoBody(const BJTime& start, const BJTime& end, unsigned int step,
+             const Kepler& elements, SatellitePos& output)
 {
-    CDate begin = ToDate(start);
+    SatelliteToolKitDetail::MillisecondGrid grid;
     double beginSeconds;
     std::unique_ptr<CKepler> orbit;
-    if (!begin || !PrepareTwoBody(elements,begin.GetMJD(),beginSeconds,orbit))
+    if (step > (std::numeric_limits<unsigned int>::max)()/1000 ||
+        !SatelliteToolKitDetail::PrepareGrid(start,end,step*1000,grid) ||
+        !SatelliteToolKitDetail::PrepareTwoBody(elements,grid.startMjd,beginSeconds,orbit))
     {
         output = SatellitePos{};
         return false;
     }
-    return SampleOrbit(start,end,stepMs,output,
+    return SampleOrbit(start,end,grid,output,
         [&](double mjd, double elapsed, CVector& j2000, CVector& ecf) {
             j2000 = orbit->CalPV(beginSeconds+elapsed);
             return j2000.Size() == 6 && CCoorSys::J20002ECF(mjd,j2000,ecf);
         });
-}
-
-/// Public TwoBody takes seconds; the result and internal grid use milliseconds.
-bool TwoBody(const BJTime& start, const BJTime& end, unsigned int step,
-             const Kepler& elements, SatellitePos& output)
-{
-    if (step > (std::numeric_limits<unsigned int>::max)()/1000)
-    {
-        output = SatellitePos{};
-        return false;
-    }
-    return SatelliteToolKitDetail::TwoBodyMilliseconds(start,end,step*1000,elements,output);
 }
 
 /// SGP4 keeps its TEME-to-J2000 and TEME-to-ECF conversion paths.
@@ -142,12 +138,13 @@ bool SGP4(const BJTime& start, const BJTime& end, unsigned int stepMs,
           const string& line1, const string& line2, SatellitePos& output)
 {
     CSGP4 orbit(line1,line2);
-    if (!orbit)
+    SatelliteToolKitDetail::MillisecondGrid grid;
+    if (!orbit || !SatelliteToolKitDetail::PrepareGrid(start,end,stepMs,grid))
     {
         output = SatellitePos{};
         return false;
     }
-    return SampleOrbit(start,end,stepMs,output,
+    return SampleOrbit(start,end,grid,output,
         [&](double mjd, double, CVector& j2000, CVector& ecf) {
             const CVector teme = orbit.CalPV(mjd);
             return teme.Size() == 6 && CCoorSys::TEME2J2000(mjd,teme,j2000) &&
@@ -191,13 +188,8 @@ vector<Satellite_Element> CreateConstellatoryBase(Satellite_Element satTemplet,
         kepler = tmpSGP4.ClassicalElements();
         break;
     case SAT_PV:
-    {
-        Math::CVector vPV = SatelliteToolKitDetail::PVToVector(satTemplet.stSatPV.stPV);
-        kepler = Satellite::CKepler::ClassicalElements(GM_Earth,vPV);
-    }
-        break;
     case SAT_TWOBODY:
-        kepler = SatelliteToolKitDetail::KeplerToVector(satTemplet.stKepler);
+        kepler = OrbitElements(satTemplet);
         break;
     default:
         return {};
@@ -278,8 +270,7 @@ bool SatelliteToolKitDetail::J2000State(const Satellite_Element& elements,
         CDate epoch = ToDate(fromPV ? elements.stSatPV.stEpoch : elements.stKepler.stEpoch);
         if (!epoch)
             return false;
-        CVector kepler = fromPV ? CKepler::ClassicalElements(GM_Earth,PVToVector(elements.stSatPV.stPV))
-                               : KeplerToVector(elements.stKepler);
+        CVector kepler = OrbitElements(elements);
         if (kepler.Size() != 6)
             return false;
         result = CKepler::State(GM_Earth,kepler,(date.GetMJD()-epoch.GetMJD())*DAYSEC);
@@ -305,27 +296,21 @@ vector<Kepler> CallDeribs(int nNum,const BJTime& stInsertTime,const Satellite_El
     if (!SatelliteToolKitDetail::J2000State(originOribit,stInsertTime,vECI))
         return vTempKepler;
     const CMatrix satMatrix = CalSatMatrix(vECI);
-    Math::CVector vLocal(3),vNewV(3),vGlobal(3),vKepler(6);
+    Math::CVector vNewV(3),vKepler(6);
 
     std::mt19937 random(std::random_device{}());
     std::uniform_int_distribution<int> sample(0,99);
     /// 构建轨道
     for(int i=0;i<nNum;++i)
     {
-        vLocal = Math::CVector(1,0,0) * Math::CVecMat::R_z(D2PI*(sample(random)/99.));
+        const CVector vGlobal = SatelliteToolKitDetail::OrbitDirection(satMatrix,D2PI*(sample(random)/99.));
         /// 计算位置
-        vGlobal = vLocal * satMatrix;
-        vGlobal.Normalize();
-
         vNewV = vGlobal * dDistance * (sample(random)/99.);
         vECI(0) += vNewV(0);
         vECI(1) += vNewV(1);
         vECI(2) += vNewV(2);
 
-        vNewV = vECI.slice(3,5).Length() * vGlobal;
-        vECI(3) = vNewV(0);
-        vECI(4) = vNewV(1);
-        vECI(5) = vNewV(2);
+        SatelliteToolKitDetail::SetOrbitVelocity(vECI,vGlobal,vECI.slice(3,5).Length());
 
         vKepler = Satellite::CKepler::ClassicalElements(GM_Earth, vECI);
         if (vKepler.Size() != 6)

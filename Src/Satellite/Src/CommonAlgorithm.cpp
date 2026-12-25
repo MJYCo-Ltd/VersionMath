@@ -1,4 +1,4 @@
-#include <cmath>
+﻿#include <cmath>
 #include <cstdio>
 #include <limits>
 #include <cstring>
@@ -6,6 +6,7 @@
 #include <Math/MathCommonAlgorithm.h>
 #include <GisMath/GisMath.h>
 #include <Satellite/CoorSys.h>
+#include <Satellite/Kepler.h>
 #include <Satellite/IRESInfo.h>
 
 #include "CommonAlgorithm.h"
@@ -33,28 +34,50 @@ double CalP(double dT)
             +0.0000047*sin((34777.3*dT+230)*DD2R));
 }
 
-void EllipticPlaneState(double a, double e, double factor, double sqrtGM_A,
-                       double eccentricAnomaly, CVector& state)
+void PrepareEllipticState(double a, double e, double& meanMotion,
+                          double& factor, double& sqrtGM_A, CVector& state)
 {
-    const double cosE = cos(eccentricAnomaly);
-    const double sinE = sin(eccentricAnomaly);
-    const double velocity = sqrtGM_A / (a*(1.0-e*cosE));
-    state(0) = a*(cosE-e);
-    state(1) = a*factor*sinE;
-    state(2) = state(5) = 0.;
-    state(3) = -velocity*sinE;
-    state(4) = velocity*factor*cosE;
+    meanMotion = sqrt(GM_Earth/(a*a*a));
+    factor = sqrt(1.0-e*e);
+    sqrtGM_A = sqrt(GM_Earth*a);
+    state.Resize(6);
 }
 
-void RotateOrbitalPlaneState(double inclination, double ascendingNode,
-                             double argumentPeriapsis, CVector& state)
+const CVector& PropagateEllipticState(const EllipticOrbit& orbit, const OrbitalRotation& frame,
+                                      double seconds, CVector& state)
 {
+    const double meanAnomaly = seconds == 0.0 ? orbit.meanAnomaly
+                                             : orbit.meanAnomaly + orbit.meanMotion*seconds;
+    const double eccentricAnomaly = Satellite::CKepler::EccAnom(meanAnomaly,orbit.e);
+    const double cosE = cos(eccentricAnomaly);
+    const double sinE = sin(eccentricAnomaly);
+    const double velocity = orbit.sqrtGM_A / (orbit.a*(1.0-orbit.e*cosE));
+    state(0) = orbit.a*(cosE-orbit.e);
+    state(1) = orbit.a*orbit.factor*sinE;
+    state(2) = state(5) = 0.;
+    state(3) = -velocity*sinE;
+    state(4) = velocity*orbit.factor*cosE;
+    if(frame.quaternion)
+    {
+        frame.quaternion->Translate(state,state);
+        return state;
+    }
+    double argumentPeriapsis = frame.argumentPeriapsis;
+    double ascendingNode = frame.ascendingNode;
+    if(frame.ascendingNodeRate != 0.0 || frame.argumentPeriapsisRate != 0.0)
+    {
+        argumentPeriapsis = argumentPeriapsis + frame.argumentPeriapsisRate*seconds;
+        ascendingNode = ascendingNode + frame.ascendingNodeRate*seconds;
+    }
     double rotation[3][3];
     iauIr(rotation);
     iauRz(-argumentPeriapsis,rotation);
-    iauRx(-inclination,rotation);
+    iauRx(-frame.inclination,rotation);
     iauRz(-ascendingNode,rotation);
-    CMatrix(rotation,3,3).Translate(state,state);
+    // SOFA permits in-place rotation of each position/velocity triplet.
+    for(int offset = 0; offset < 6; offset += 3)
+        iauRxp(rotation,&state(offset),&state(offset));
+    return state;
 }
 
 /// 解开普勒方程

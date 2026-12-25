@@ -2,6 +2,7 @@
 #define SATELLITETOOLKIT_ORBITSAMPLING_H
 
 #include <Math/Vector.h>
+#include <Math/VecMat.h>
 #include <Satellite/Date.h>
 #include <Satellite/Kepler.h>
 #include <memory>
@@ -15,10 +16,8 @@ struct MillisecondGrid {
     long long durationMs;
     unsigned int stepMs;
     size_t count;
-    double Elapsed(size_t index) const {
-        return (index == count-1 ? durationMs : static_cast<long long>(index)*stepMs)/1000.0;
-    }
-    double Mjd(size_t index) const;
+    struct Time { double mjd, elapsed; };
+    Time Sample(size_t index) const;
 };
 bool PrepareGrid(const BJTime& start, const BJTime& end, unsigned int stepMs,
                  MillisecondGrid& grid);
@@ -57,9 +56,21 @@ inline Kepler VectorToKepler(const Math::CVector& value, const BJTime& epoch)
 bool J2000State(const Satellite_Element& elements, const BJTime& time,
                 Math::CVector& state);
 
-bool TwoBodyMilliseconds(const BJTime& start, const BJTime& end,
-                         unsigned int stepMs, const Kepler& elements,
-                         SatellitePos& result);
+inline Math::CVector OrbitDirection(const Math::CMatrix& frame, double angle)
+{
+    Math::CVector local = Math::CVector(1,0,0) * Math::CVecMat::R_z(angle);
+    Math::CVector global = local * frame;
+    global.Normalize();
+    return global;
+}
+
+inline void SetOrbitVelocity(Math::CVector& state, const Math::CVector& direction, double speed)
+{
+    const Math::CVector velocity = speed * direction;
+    state(3) = velocity(0);
+    state(4) = velocity(1);
+    state(5) = velocity(2);
+}
 
 }
 #endif

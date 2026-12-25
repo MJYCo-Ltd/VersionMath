@@ -24,6 +24,15 @@
 - 插值调用 `Numerical::Intpol` 的对应标量或向量重载。微分方程求解先实现匹配的回调签名，再配置积分器并调用步进或积分方法。
 - `CVector`、`CMatrix` 的存储和基础运算属于 Math。地理坐标、椭球选择和测地线由 [GisMath](../GisMath/README.md) 负责，轨道与时间系统由 [Satellite](../Satellite/README.md) 负责，轨道任务和可见性由 [SatelliteToolKit](../SatelliteToolKit/README.md) 负责，集成示例和回归入口见 [TestSTK](../TestSTK/README.md)。
 
+## 矩阵和向量拼接
+
+[VecMat.cpp](Src/VecMat.cpp) 中的拼接运算按左右操作数的顺序排列数据，输入保持不变。
+
+- `A & B` 在下方接行，要求列数相同。`row & A` 和 `A & row` 分别在首行和末行插入向量，长度须等于 `A` 的列数。
+- `A | B` 在右侧接列，要求行数相同。`col | A` 和 `A | col` 分别在首列和末列插入向量，长度须等于 `A` 的行数。
+- 矩阵拼接共用 `CopyMatrixBlock`，行列向量分别由 `SetRow` 和 `SetCol` 写入。形状不匹配时返回空矩阵。
+- 向量与向量、向量与标量用 `&` 顺序连接，共用 `CopyVector`。`CVecMat::Stack(a, b)` 直接调用 `a & b`。
+
 ## 批量变换的两个入口
 
 [`VectorMatrix3.h`](Inc/VectorMatrix3.h) 将分行存储的矩阵复制到连续的 3×3 数组。下面两个入口共用 `TransformVectors3`，逐组三个分量调用 SOFA 的 `iauRxp`，都支持原地变换。

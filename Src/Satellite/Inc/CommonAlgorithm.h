@@ -1,4 +1,4 @@
-#ifndef YTY_COMMONALGORITHM_H
+﻿#ifndef YTY_COMMONALGORITHM_H
 #define YTY_COMMONALGORITHM_H
 
 /*****************************************
@@ -10,7 +10,7 @@
 
 namespace Math{
 class CVector;
-class CMatrix;
+class CQuaternion;
 }
 
 /// 用于存放 tle数据的结构体
@@ -24,11 +24,6 @@ typedef struct
   char intl_desig[9];
 } tle_t;
 
-////////////天文学基础///////////
-
-
-////////////天文学基础 end///////////
-
 ////////////轨道处理////////////////
 
 /**
@@ -41,14 +36,25 @@ typedef struct
  */
 double KeplerFunc2(double ksi,double eta,double lamda);
 
-// Fill an already sized six-component state in the orbital plane. Callers
-// retain their own cached ellipse factors and perform the frame rotation.
-void EllipticPlaneState(double a, double e, double factor, double sqrtGM_A,
-                       double eccentricAnomaly, Math::CVector& state);
+// Prepare the cached Earth ellipse factors and reusable instance state.
+void PrepareEllipticState(double a, double e, double& meanMotion,
+                          double& factor, double& sqrtGM_A, Math::CVector& state);
 
-// Rotate a six-component orbital-plane state to the inertial frame in place.
-void RotateOrbitalPlaneState(double inclination, double ascendingNode,
-                             double argumentPeriapsis, Math::CVector& state);
+struct EllipticOrbit
+{
+    double a, e, factor, sqrtGM_A, meanAnomaly, meanMotion;
+};
+
+struct OrbitalRotation
+{
+    Math::CQuaternion* quaternion;
+    double inclination, ascendingNode, argumentPeriapsis;
+    double ascendingNodeRate, argumentPeriapsisRate;
+};
+
+// Propagate and rotate in place using the caller's rotation convention.
+const Math::CVector& PropagateEllipticState(const EllipticOrbit& orbit, const OrbitalRotation& frame,
+                                            double seconds, Math::CVector& state);
 
 /**
  * @brief 计算短周期项
