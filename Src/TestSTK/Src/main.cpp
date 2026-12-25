@@ -30,6 +30,40 @@ std::vector<Satellite_Element> CreatePdopMEOConstellation(const BJTime& epoch);
 std::vector<Satellite_Element> CreatePdopMixedConstellation(const BJTime& epoch);
 std::vector<Period> SampleTleVisibility(ShapeType shape,double halfAngle);
 
+static Satellite_Element SampleTwoBody(unsigned char hour)
+{
+    Satellite_Element element{};
+    element.elemType=SAT_TWOBODY;
+    element.stKepler.dA=6.92581e6;
+    element.stKepler.dE=0.0001737;
+    element.stKepler.dI=0.925995;
+    element.stKepler.dRAAN=5.38809;
+    element.stKepler.dW=3.1785;
+    element.stKepler.dMA=3.1064;
+    element.stKepler.stEpoch=BJTime(2022,1,2,hour,0,0,0);
+    return element;
+}
+
+static void PrintRadianKepler(const Kepler& elements)
+{
+    cout<<"A:\t"<<elements.dA<<endl;
+    cout<<"E:\t"<<elements.dE<<endl;
+    cout<<"I:\t"<<elements.dI<<endl;
+    cout<<"RAAN:\t"<<elements.dRAAN<<endl;
+    cout<<"W:\t"<<elements.dW<<endl;
+    cout<<"MA:\t"<<elements.dMA<<endl;
+}
+
+static void PrintDegreeElements(const Math::CVector& elements)
+{
+    cout<<"dA:\t"<<elements(0)<<'\t'
+        <<"dE:\t"<<elements(1)<<'\t'
+        <<"dI:\t"<<elements(2)*DR2D<<'\n'
+        <<"dRAAN:\t"<<elements(3)*DR2D<<'\t'
+        <<"dW:\t"<<elements(4)*DR2D<<'\t'
+        <<"dMA:\t"<<elements(5)*DR2D<<endl;
+}
+
 static int RunBenchmark(int argc, char *argv[])
 {
     const bool printSamples=argc>2 && std::string(argv[argc-1])=="--samples";
@@ -226,39 +260,14 @@ int main(int argc, char *argv[])
 
         Satellite::CSGP4 tmpSGP4(tle.stTLE.sLine1,tle.stTLE.sLine2);
         Math::CVector vKepler = tmpSGP4.ClassicalElements();
-        Satellite_Element tmpElement;
-        tmpElement.elemType = SAT_TWOBODY;
-        tmpElement.stKepler.dA = 6.92581e6;//vKepler(0);
-        tmpElement.stKepler.dE = 0.0001737;//vKepler(1);
-        tmpElement.stKepler.dI = 0.925995;//vKepler(2);
-        tmpElement.stKepler.dRAAN = 5.38809;//vKepler(3);
-        tmpElement.stKepler.dW = 3.1785;//vKepler(4);
-        tmpElement.stKepler.dMA = 3.1064;//vKepler(5);
+        Satellite_Element tmpElement=SampleTwoBody(7);
 
-        cout<<"A:\t"<<tmpElement.stKepler.dA<<endl;
-        cout<<"E:\t"<<tmpElement.stKepler.dE<<endl;
-        cout<<"I:\t"<<tmpElement.stKepler.dI<<endl;
-        cout<<"RAAN:\t"<<tmpElement.stKepler.dRAAN<<endl;
-        cout<<"W:\t"<<tmpElement.stKepler.dW<<endl;
-        cout<<"MA:\t"<<tmpElement.stKepler.dMA<<endl;
+        PrintRadianKepler(tmpElement.stKepler);
 
-        BJTime nowBJTime;
-        nowBJTime.nYear = 2022;
-        nowBJTime.uMonth = 1;
-        nowBJTime.uDay = 2;
-        nowBJTime.uHour = 7;
-        nowBJTime.uMinute = 0;
-        nowBJTime.uSecond = 0;
-        nowBJTime.uMSecond = 0;
-        tmpElement.stKepler.stEpoch = nowBJTime;
+        const BJTime nowBJTime=tmpElement.stKepler.stEpoch;
 
         Kepler oribit = InsertOribit(tmpElement,90*DD2R,nowBJTime);
-        cout<<"A:\t"<<oribit.dA<<endl;
-        cout<<"E:\t"<<oribit.dE<<endl;
-        cout<<"I:\t"<<oribit.dI<<endl;
-        cout<<"RAAN:\t"<<oribit.dRAAN<<endl;
-        cout<<"W:\t"<<oribit.dW<<endl;
-        cout<<"MA:\t"<<oribit.dMA<<endl;
+        PrintRadianKepler(oribit);
 
 //        tmpElement.stKepler.dA = R_Earth;
 //        tmpElement.stKepler.dE = 0;
@@ -403,21 +412,14 @@ int main(int argc, char *argv[])
         for(int nIndex=0,nSize=vOut.size();nIndex<nSize;++nIndex)
         {
             const Satellite_Element& one = vOut[nIndex];
-            cout<<"-------------"<<nIndex<<"-------------\ndA:\t"<<one.stKepler.dA<<'\t'
-               <<"dE:\t"<<one.stKepler.dE<<'\t'
-              <<"dI:\t"<<one.stKepler.dI*DR2D<<'\n'
-             <<"dRAAN:\t"<<one.stKepler.dRAAN*DR2D<<'\t'
-            <<"dW:\t"<<one.stKepler.dW*DR2D<<'\t'
-            <<"dMA:\t"<<one.stKepler.dMA*DR2D<<endl;
+            cout<<"-------------"<<nIndex<<"-------------\n";
+            PrintDegreeElements(Math::CVector(one.stKepler.dA,one.stKepler.dE,one.stKepler.dI,
+                                             one.stKepler.dRAAN,one.stKepler.dW,one.stKepler.dMA));
         }
 
 
-        cout<<"=============================\ndA:\t"<<vKepler(0)<<'\t'
-           <<"dE:\t"<<vKepler(1)<<'\t'
-          <<"dI:\t"<<vKepler(2)*DR2D<<'\n'
-         <<"dRAAN:\t"<<vKepler(3)*DR2D<<'\t'
-        <<"dW:\t"<<vKepler(4)*DR2D<<'\t'
-        <<"dMA:\t"<<vKepler(5)*DR2D<<endl;
+        cout<<"=============================\n";
+        PrintDegreeElements(vKepler);
         cout<<"DMJD:\t"<<tmpSGP4.GetTLEEpoch()<<endl;
 
         char tleOut[2][73];
@@ -438,75 +440,29 @@ int main(int argc, char *argv[])
         cout<<setprecision(6)<<tmpSGP4.CalPV(58909.0000000000000000)<<endl;
 
         vKepler = tmpSGP4.ClassicalElements();
-        cout<<"=============================\ndA:\t"<<vKepler(0)<<'\t'
-           <<"dE:\t"<<vKepler(1)<<'\t'
-          <<"dI:\t"<<vKepler(2)*DR2D<<'\n'
-         <<"dRAAN:\t"<<vKepler(3)*DR2D<<'\t'
-        <<"dW:\t"<<vKepler(4)*DR2D<<'\t'
-        <<"dMA:\t"<<vKepler(5)*DR2D<<endl;
+        cout<<"=============================\n";
+        PrintDegreeElements(vKepler);
         cout<<"DMJD:\t"<<tmpSGP4.GetTLEEpoch()<<endl;
     }
 
     /// 测试
     if(1)
     {
-        Satellite_Element tmpElement;
-        tmpElement.elemType = SAT_TWOBODY;
-        tmpElement.stKepler.dA = 6.92581e6;//vKepler(0);
-        tmpElement.stKepler.dE = 0.0001737;//vKepler(1);
-        tmpElement.stKepler.dI = 0.925995;//vKepler(2);
-        tmpElement.stKepler.dRAAN = 5.38809;//vKepler(3);
-        tmpElement.stKepler.dW = 3.1785;//vKepler(4);
-        tmpElement.stKepler.dMA = 3.1064;//vKepler(5);
+        Satellite_Element tmpElement=SampleTwoBody(15);
 
-        tmpElement.stKepler.stEpoch.nYear = 2022;
-        tmpElement.stKepler.stEpoch.uMonth = 1;
-        tmpElement.stKepler.stEpoch.uDay = 2;
-        tmpElement.stKepler.stEpoch.uHour = 15;
-        tmpElement.stKepler.stEpoch.uMinute=00;
-        tmpElement.stKepler.stEpoch.uSecond=0;
-        tmpElement.stKepler.stEpoch.uMSecond=0;
-
-        BJTime endTime;
-        endTime.nYear = 2022;
-        endTime.uMonth = 1;
-        endTime.uDay = 2;
-        endTime.uHour = 15;
-        endTime.uMinute=0;
-        endTime.uSecond=0;
-        endTime.uMSecond=0;
+        const BJTime endTime=tmpElement.stKepler.stEpoch;
 
         SatellitePos pos;
         clock_t begine = clock();
-//        for(int i=0;i<1000;++i)
-        {
-            TwoBody(tmpElement.stKepler.stEpoch,endTime,60,tmpElement.stKepler,pos);
-
-        }
+        TwoBody(tmpElement.stKepler.stEpoch,endTime,60,tmpElement.stKepler,pos);
         clock_t end = clock();
         std::cout<<double (end-begine)/CLOCKS_PER_SEC<<std::endl;
         std::cout<<pos.vECF.size()<<endl;
-        cout<<setprecision(16)<<setw(25)<<pos.vJ2000[0].stP.dX<<','<<pos.vJ2000[0].stP.dY<<','<<pos.vJ2000[0].stP.dZ<<endl;
-        cout<<setprecision(16)<<setw(25)<<pos.vJ2000[pos.vJ2000.size()-1].stP.dX<<','
-            <<pos.vJ2000[pos.vJ2000.size()-1].stP.dY<<','<<pos.vJ2000[pos.vJ2000.size()-1].stP.dZ<<endl;
-
-        cout<<setprecision(16)<<setw(25)<<pos.vECF[0].stP.dX<<','<<pos.vECF[0].stP.dY<<','<<pos.vECF[0].stP.dZ<<endl;
-        cout<<setprecision(16)<<setw(25)<<pos.vECF[pos.vECF.size()-1].stP.dX<<','
-            <<pos.vECF[pos.vECF.size()-1].stP.dY<<','<<pos.vECF[pos.vECF.size()-1].stP.dZ<<endl;
-
-        cout<<"LLA:"<<pos.vLLA[0].dX<<','<<pos.vLLA[0].dY<<','<<pos.vLLA[0].dZ<<endl;
-//        for(auto one : pos.vJ2000)
-//        {
-//            cout<<one.stP.dX<<','<<one.stP.dY<<','<<one.stP.dZ<<endl;
-//        }
-//        for(auto one : pos.vECF)
-//        {
-//            cout<<one.stP.dX<<','<<one.stP.dY<<','<<one.stP.dZ<<endl;
-//        }
-//        for(auto one : pos.vLLA)
-//        {
-//            cout<<one.dX<<','<<one.dY<<','<<one.dZ<<endl;
-//        }
+        if(pos.vJ2000.empty() || pos.vECF.empty() || pos.vLLA.empty()) return 1;
+        for(const std::vector<PV>* states:{&pos.vJ2000,&pos.vECF})
+            for(const PV* state:{&states->front(),&states->back()})
+                cout<<setprecision(16)<<setw(25)<<state->stP.dX<<','<<state->stP.dY<<','<<state->stP.dZ<<endl;
+        cout<<"LLA:"<<pos.vLLA.front().dX<<','<<pos.vLLA.front().dY<<','<<pos.vLLA.front().dZ<<endl;
         double dX(-4.1283223155120395E7),dY(8587564.931477092),dZ(71438.5903900467);
         double dL,dB,dLat;
         GisMath::XYZ2LBH(dX,dY,dZ,dL,dB,dLat);
@@ -523,33 +479,6 @@ int main(int argc, char *argv[])
         std::cout<<setw(25)<<Aerospace::CJPLEphemeris::GetInstance()->GetSunPos(timeSys.GetTT());
         std::cout<<setw(25)<<Aerospace::CJPLEphemeris::GetInstance()->GetMoonPos(timeSys.GetTT());
 
-        Math::CQuaternion tmpQuat(Math::CVector::X_AXIS,45*DD2R);
-        Math::CVector v(1,0,0);
-        int nTime(0);
-        begine = clock();
-        Math::CQuaternion tmpQuat2;
-        for(int i=0;i<nTime;++i)
-        {
-            tmpQuat2.Rebuild(Math::CVector::X_AXIS,0);
-            tmpQuat *= tmpQuat2;
-            tmpQuat2.Rebuild(Math::CVector::X_AXIS,0);
-            tmpQuat *= tmpQuat2;
-            tmpQuat2.Rebuild(Math::CVector::X_AXIS,0);
-            tmpQuat *= tmpQuat2;
-            tmpQuat2.Rebuild(Math::CVector::X_AXIS,0);
-            tmpQuat *= tmpQuat2;
-            tmpQuat2.Rebuild(Math::CVector::X_AXIS,0);
-            tmpQuat *= tmpQuat2;
-            tmpQuat2.Rebuild(Math::CVector::X_AXIS,0);
-            tmpQuat *= tmpQuat2;
-            tmpQuat2.Rebuild(Math::CVector::X_AXIS,0);
-            tmpQuat *= tmpQuat2;
-            tmpQuat2.Rebuild(Math::CVector::X_AXIS,0);
-            tmpQuat *= tmpQuat2;
-
-            tmpQuat.Translate(v,v);
-        }
-        std::cout<<double (clock()-begine) / CLOCKS_PER_SEC<<std::endl;
         std::cout<<setprecision(11)<<setw(20)<<CCoorSys::J20002ECF(dDouble)<<std::endl;
 
         Math::CVector vJ2000(pos.vJ2000[0].stP.dX,pos.vJ2000[0].stP.dY,pos.vJ2000[0].stP.dZ);

@@ -18,6 +18,25 @@ using namespace Math;
 static const double eps_mach(numeric_limits<double>::epsilon());
 #define SQRT_2 1.41421356
 
+namespace {
+bool PrepareRelativeFrame(const double& dGM, const CVector& vKepTarget,
+                          CVector& rt, CVector& vt, CMatrix& Coti, CVector& w)
+{
+    const CVector target = CKepler::State(dGM,vKepTarget);
+    if(!target)
+        return false;
+
+    rt = target.slice(0,2);
+    vt = target.slice(3,5);
+    Coti = CCoorSys::J20002VVLH(vKepTarget);
+    // Use instantaneous angular velocity and retain the two divisions.
+    const double radius = rt.Length();
+    w = CVecMat::Cross(rt,vt)/radius/radius;
+    w = Coti*w;
+    return true;
+}
+}
+
 CKepler::CKepler(double dA, double dE, double dI, double dRAAN, double dMA, double dAP)
     :m_dA(dA),m_dE(dE),m_dI(dI),m_dRAAN(dRAAN),m_dMA(dMA),m_dAP(dAP)
 {
@@ -388,87 +407,40 @@ bool CKepler::Classical2TLE(const CVector &vKep, const double &dJDEpoch,
 CVector CKepler::RIC(const CVector &vKepChaser,
                              const CVector &vKepTarget, const double &dGM)
 {
-    CVector tmp(6);
     /// 判断数据是否有效
     if(vKepChaser.Size() < 6 || vKepTarget.Size() < 6)
-    {
-        return(tmp);
-    }
+        return CVector(0.,0.,0.,0.,0.,0.);
 
-    CVector vChaser = State(dGM,vKepChaser);
-    CVector vTarget = State(dGM,vKepTarget);
+    const CVector vChaser = State(dGM,vKepChaser);
+    CVector rt,vt,w;
+    CMatrix Coti;
+    if(!vChaser || !PrepareRelativeFrame(dGM,vKepTarget,rt,vt,Coti,w))
+        return CVector(0.,0.,0.,0.,0.,0.);
 
-    /// 如果计算失败则返回
-    if(!vChaser || !vTarget)
-    {
-        return(tmp);
-    }
-
-    CVector rc=vChaser.slice(0,2),
-                vc=vChaser.slice(3,5),
-                rt=vTarget.slice(0,2),
-                vt=vTarget.slice(3,5),
-            RelPos,RelVel;
-
-    CMatrix Coti = CCoorSys::J20002VVLH(vKepTarget);
-    RelPos = Coti*(rc - rt);
-    //Vector w(0,-RefSat.n(),0);
-    // 这里的轨道角速度应该用位置速度来计算，与使用平均轨道
-    // 相比，相对速度有差别，差别大小与目标轨道偏心率有关
-    CVector w = CVecMat::Cross(rt,vt)/rt.Length()/rt.Length();
-    w = Coti*w;
-    RelVel = Coti*(vc - vt) - CVecMat::Cross(w,RelPos);
-
-    /// 赋值操作
-    tmp(0) = RelPos(0);
-    tmp(1) = RelPos(1);
-    tmp(2) = RelPos(2);
-    tmp(3) = RelVel(0);
-    tmp(4) = RelVel(1);
-    tmp(5) = RelVel(2);
-
-    return(tmp);
+    const CVector rc = vChaser.slice(0,2);
+    const CVector vc = vChaser.slice(3,5);
+    const CVector RelPos = Coti*(rc - rt);
+    const CVector RelVel = Coti*(vc - vt) - CVecMat::Cross(w,RelPos);
+    return CVecMat::Stack(RelPos,RelVel);
 }
 
 CVector CKepler::CIR(const CVector &vKepTarget, const CVector& vPV, const double& dGM)
 {
-    CVector tmp;
     /// 判断数据是否有效
-    if(vKepTarget.Size() < 6 || vPV.Size() <6)
-    {
-        return(tmp);
-    }
+    if(vKepTarget.Size() < 6 || vPV.Size() < 6)
+        return CVector();
 
-    /// 获取ECI 到 轨道面的旋转矩阵
-    CMatrix Coti = CCoorSys::J20002VVLH(vKepTarget);
-    CVector rv;
-    rv = State(dGM,vKepTarget);
-    if(!rv)
-    {
-        return(rv);
-    }
-    //Vector w(0,-RefSat.n(),0);
-    // 这里的轨道角速度应该用位置速度来计算，与使用平均轨道
-    // 相比，相对速度有差别，差别大小与目标轨道偏心率有关
+    CVector rt,vt,w;
+    CMatrix Coti;
+    if(!PrepareRelativeFrame(dGM,vKepTarget,rt,vt,Coti,w))
+        return CVector();
 
-    CVector rt(rv.slice(0,2));
-    CVector vt(rv.slice(3,5));
-
-    CVector w = CVecMat::Cross(rt,vt)/rt.Length()/rt.Length();
-    w = Coti*w;
-    CMatrix Itoc(CVecMat::Transp(Coti));
-    CVector cPos = rt + Itoc*vPV.slice(0,2); //目标在惯性坐标系下的位置矢量
-    CVector cVel = vt + Itoc*(vPV.slice(3,5) + CVecMat::Cross(w,vPV.slice(0,2))); //目标在惯性坐标系下的速度矢量
-    CVector endRv(6);
-
-    endRv(0) = cPos(0);
-    endRv(1) = cPos(1);
-    endRv(2) = cPos(2);
-    endRv(3) = cVel(0);
-    endRv(4) = cVel(1);
-    endRv(5) = cVel(2);
-
-    return ClassicalElements(dGM,endRv);   //由目标惯性系位置速度计算其轨道根数
+    const CMatrix Itoc = CVecMat::Transp(Coti);
+    const CVector RelPos = vPV.slice(0,2);
+    const CVector RelVel = vPV.slice(3,5);
+    const CVector cPos = rt + Itoc*RelPos;
+    const CVector cVel = vt + Itoc*(RelVel + CVecMat::Cross(w,RelPos));
+    return ClassicalElements(dGM,CVecMat::Stack(cPos,cVel));
 }
 
 /// 将瞬时根数转换成平根数

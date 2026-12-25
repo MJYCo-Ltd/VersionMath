@@ -25,6 +25,18 @@ bool TransformVectors(const Parameter& parameter, const CVector& input,
     return CVecMat::CalReault(rotation(parameter),input,output);
 }
 
+template<typename Rotation>
+CMatrix DateRotation(const double& dMJD, Rotation rotation)
+{
+    if(dMJD < 1)
+        return CMatrix::IDENTITY_MAT;
+
+    CTimeSys timeSys(dMJD);
+    const double dTT = timeSys.GetTT();
+    double matrix[3][3];
+    rotation(dTT,matrix);
+    return CMatrix(matrix,3,3);
+}
 
 }
 
@@ -123,18 +135,9 @@ CMatrix CCoorSys::ECF2J2000(const double &dMJD)
 
 CMatrix CCoorSys::J20002MOD(const double &dMJD)
 {
-    if(dMJD < 1)
-    {
-        return (CMatrix::IDENTITY_MAT);
-    }
-
-    /// 进行时间转换
-    CTimeSys timeSys(dMJD);
-    double dTT = timeSys.GetTT();
-
-    double dTemp[3][3];
-    iauPmat76(DJM0,dTT,dTemp);
-    return(CMatrix(dTemp,3,3));
+    return DateRotation(dMJD,[](double dTT, double matrix[3][3]) {
+        iauPmat76(DJM0,dTT,matrix);
+    });
 }
 
 CMatrix CCoorSys::MOD2J2000(const double &dMJD)
@@ -144,18 +147,9 @@ CMatrix CCoorSys::MOD2J2000(const double &dMJD)
 
 CMatrix CCoorSys::J20002TOD(const double &dMJD)
 {
-    if(dMJD < 1)
-    {
-        return (CMatrix::IDENTITY_MAT);
-    }
-
-    /// 进行时间转换
-    CTimeSys timeSys(dMJD);
-    double dTT = timeSys.GetTT();
-
-    double dTemp[3][3];
-    iauPnm80(DJM0,dTT,dTemp);
-    return(CMatrix(dTemp,3,3));
+    return DateRotation(dMJD,[](double dTT, double matrix[3][3]) {
+        iauPnm80(DJM0,dTT,matrix);
+    });
 }
 
 CMatrix CCoorSys::TOD2J2000(const double &dMJD)
@@ -165,20 +159,10 @@ CMatrix CCoorSys::TOD2J2000(const double &dMJD)
 
 CMatrix CCoorSys::J20002TEME(const double &dMJD)
 {
-    if(dMJD < 1)
-    {
-        return (CMatrix::IDENTITY_MAT);
-    }
-
-    /// 进行时间转换
-    CTimeSys timeSys(dMJD);
-    double dTT = timeSys.GetTT();
-
-    double dTemp[3][3];
-    const double equinoxCorrection = ProjectPrecessionNutation(dTT,dTemp);
-    iauRz(equinoxCorrection,dTemp);
-
-    return(CMatrix(dTemp,3,3));
+    return DateRotation(dMJD,[](double dTT, double matrix[3][3]) {
+        const double equinoxCorrection = ProjectPrecessionNutation(dTT,matrix);
+        iauRz(equinoxCorrection,matrix);
+    });
 }
 
 /// 将VVLH的矢量旋转到ECI坐标系下

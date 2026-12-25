@@ -70,10 +70,10 @@ public:
     void GetRotate(CVector& rVec, double& dAngle) const;
 
     /// Set方法
-    void SetX(double dX){m_dX = dX;}
-    void SetY(double dY){m_dY = dY;}
-    void SetZ(double dZ){m_dZ = dZ;}
-    void SetS(double dS){m_dS = dS;}
+    void SetX(double dX){m_dX = dX; m_bNeedInitCoefficient = true;}
+    void SetY(double dY){m_dY = dY; m_bNeedInitCoefficient = true;}
+    void SetZ(double dZ){m_dZ = dZ; m_bNeedInitCoefficient = true;}
+    void SetS(double dS){m_dS = dS; m_bNeedInitCoefficient = true;}
 
     /// Get方法
     double GetX()const{return(m_dX);}
@@ -122,7 +122,7 @@ private:
     double m_dX1,m_dY1,m_dZ1;
     double m_dX2,m_dY2,m_dZ2;
     double m_dX3,m_dY3,m_dZ3;
-    bool   m_bNeedInitCoefficient;
+    bool   m_bNeedInitCoefficient{true};
 };
 }
 /// 计算rOther的逆四元数

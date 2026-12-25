@@ -54,6 +54,45 @@ CMatrix InsertColumn(const CMatrix& matrix, const CVector& column, bool first)
     return result;
 }
 
+template<bool vectorFirst>
+CVector MultiplyMatrixVector(const CMatrix& matrix, const CVector& vector)
+{
+    const unsigned int rows = matrix.Row();
+    const unsigned int columns = matrix.Col();
+    if (vector.Size() != (vectorFirst ? rows : columns))
+    {
+        cerr << (vectorFirst ? "ERROR: Incompatible shape in *(Vector,Matrix)"
+                             : "ERROR: Incompatible shape in *(Matrix,Vector)") << endl;
+        return CVector::NULL_VECTOR;
+    }
+    if (rows == 3 && columns == 3)
+    {
+        double rotation[3][3], p[3] = {vector(0),vector(1),vector(2)}, product[3];
+        Detail::CopyMatrix3(matrix,rotation);
+        if (vectorFirst)
+            iauTrxp(rotation,p,product);
+        else
+            iauRxp(rotation,p,product);
+        return CVector(product,3);
+    }
+    const unsigned int outputSize = vectorFirst ? columns : rows;
+    const unsigned int innerSize = vectorFirst ? rows : columns;
+    CVector result(outputSize);
+    for (unsigned int i=0; i<outputSize; ++i)
+    {
+        double sum = 0.0;
+        for (unsigned int j=0; j<innerSize; ++j)
+        {
+            if (vectorFirst)
+                sum += vector(j) * matrix(j,i);
+            else
+                sum += matrix(i,j) * vector(j);
+        }
+        result(i) = sum;
+    }
+    return result;
+}
+
 CMatrix AxisRotation(double angle, unsigned int axis)
 {
     double rotation[3][3];
@@ -573,74 +612,12 @@ CMatrix operator * (const CMatrix& left, const CMatrix& right)
 /// 向量与矩阵的乘法
 CVector operator * (const CMatrix& Mat, const CVector& Vec)
 {
-    /// 获取矩阵的 行数 列数
-    unsigned int nRow = Mat.Row();
-    unsigned int nCol = Mat.Col();
-
-
-    if (Vec.Size() != nCol)
-    {
-        cerr << "ERROR: Incompatible shape in *(Matrix,Vector)" << endl;
-        return (CVector::NULL_VECTOR);
-    }
-
-    if (nRow == 3 && nCol == 3)
-    {
-        double matrix[3][3], p[3] = {Vec(0),Vec(1),Vec(2)}, product[3];
-        Detail::CopyMatrix3(Mat,matrix);
-        iauRxp(matrix,p,product);
-        return CVector(product,3);
-    }
-
-    /// 设置成矩阵的行
-    CVector Aux(nRow);
-    double Sum;
-    for (unsigned int i=0; i<nRow; ++i)
-    {
-        Sum = 0.0;
-        for (unsigned int j=0; j<nCol; ++j)
-        {
-            Sum += Mat(i,j) * Vec(j);
-        }
-        Aux(i) = Sum;
-    }
-    return (Aux);
+    return MultiplyMatrixVector<false>(Mat,Vec);
 }
 
 CVector operator * (const CVector& Vec, const CMatrix& Mat)
 {
-    /// 获取矩阵的 行数 列数
-    unsigned int nRow = Mat.Row();
-    unsigned int nCol = Mat.Col();
-
-    /// 如果失败返回空的向量
-    if (Vec.Size() != nRow)
-    {
-        cerr << "ERROR: Incompatible shape in *(Vector,Matrix)" << endl;
-        return(CVector::NULL_VECTOR);
-    }
-
-    if (nRow == 3 && nCol == 3)
-    {
-        double matrix[3][3], p[3] = {Vec(0),Vec(1),Vec(2)}, product[3];
-        Detail::CopyMatrix3(Mat,matrix);
-        iauTrxp(matrix,p,product);
-        return CVector(product,3);
-    }
-
-    /// 设置成矩阵的列
-    CVector Aux(nCol);
-    double Sum;
-    for (unsigned int j=0; j<nCol; ++j)
-    {
-        Sum = 0.0;
-        for (unsigned int i=0; i<nRow; ++i)
-        {
-            Sum += Vec(i) * Mat(i,j);
-        }
-        Aux(j) = Sum;
-    }
-    return Aux;
+    return MultiplyMatrixVector<true>(Mat,Vec);
 }
 
 CMatrix operator *(const CVector& left, const CVector& right)

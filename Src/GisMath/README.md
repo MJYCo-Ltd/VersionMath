@@ -52,7 +52,7 @@
 2. 用卫星位置减去站点位置，得到地固系中的相对向量。旋转矩阵本身不做原点平移。
 3. 按 `vENU = R * (rSatellite - rStation)` 计算东、北、天三个分量，其中 `R` 是第一步得到的矩阵。`CVecMat::AzEl` 给出方位和仰角，向量长度就是斜距。
 
-两个 `CalAzElGeo` 重载由 `GeoDeltaToLocal` 在同一椭球下转换两个端点并计算站心 ENU 向量。普通重载和 `CalAzElXYZ` 共用方位、仰角及斜距计算，带姿态的重载再做逆旋转。坐标转换失败时保留输出实参，普通重载和 `CalAzElXYZ` 沿用返回值 0，带姿态重载返回 −1。
+两个 `CalAzElGeo` 重载由 `GeoDeltaToLocal` 在同一椭球下转换两个端点。它与 `CalAzElXYZ` 共用 `GlobalDeltaToLocal`，按目标减起点的顺序求差，再转为站心 ENU 向量。普通重载和 `CalAzElXYZ` 共用方位、仰角及斜距计算，带姿态的重载再做逆旋转。坐标转换失败时保留输出实参，普通重载和 `CalAzElXYZ` 沿用返回值 0，带姿态重载返回 −1。
 
 [地面站可见性判断](../SatelliteToolKit/Src/SatelliteToolKit_Visible.cpp) 使用这条路径。如果起点是 TLE 传播得到的 TEME 坐标，先用 [Satellite 的坐标变换](../Satellite/README.md) 转到地固系。
 
@@ -68,4 +68,4 @@
 - `CalBaiserF` 的第二个方位遵循 [geod_inverse](Inc/geodesic.h) 的终点前进方向。需要从终点指向起点的方位时，可交换起终点后读取第一个方位。
 - 射线求交主要用于从椭球外部向地面投射。起点在椭球内部时，当前选根逻辑可能取到反方向的交点。判断两点间的遮挡还要比较交点距离与线段长度，见 [InsertEllipseEarth](../SatelliteToolKit/Src/SatelliteToolKitCommon.cpp)。
 
-[回归测试](../TestSTK/Src/Regression.cpp) 中的 `GisRegression` 覆盖五种椭球、批量原地转换、赤道正东直线终点、赤道弧长、极轴和测地线正反算，`GisOffsetRegression` 覆盖零姿态与非零姿态的偏移往返。
+[回归测试](../TestSTK/Src/Regression.cpp) 中的 `GisRegression` 覆盖五种椭球、并发切换时同一批赤道与极点对应的长短半轴配对、批量原地转换、赤道正东直线终点、赤道弧长、极轴和测地线正反算，`GisOffsetRegression` 覆盖零姿态与非零姿态的偏移往返。

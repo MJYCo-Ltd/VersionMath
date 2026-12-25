@@ -9,11 +9,8 @@ namespace
 {
 bool ValidFieldOfView(const Pos& attitude, RotateType rotation, double horizontal, double vertical)
 {
-    return std::isfinite(horizontal) && std::isfinite(vertical) &&
-           horizontal > 0 && horizontal < DPI*0.5 &&
-           vertical > 0 && vertical < DPI*0.5 &&
-           std::isfinite(attitude.dX) && std::isfinite(attitude.dY) &&
-           std::isfinite(attitude.dZ) && rotation >= Rota_PRY && rotation <= Rota_ZXY;
+    return SatelliteToolKitDetail::ValidFieldAngles(horizontal,vertical) &&
+           SatelliteToolKitDetail::FinitePosition(attitude) && rotation >= Rota_PRY && rotation <= Rota_ZXY;
 }
 
 bool IntersectionFrame(const PV& pv, const CMatrix& rotation,
@@ -35,8 +32,7 @@ bool GroundCoordinate(const CVector& hit, Pos& result)
 {
     if (!GisMath::XYZ2LBH(hit.GetX(),hit.GetY(),hit.GetZ(),
                          result.dX,result.dY,result.dZ) ||
-        !std::isfinite(result.dX) || !std::isfinite(result.dY) ||
-        !std::isfinite(result.dZ))
+        !SatelliteToolKitDetail::FinitePosition(result))
         return false;
     result.dX *= DR2D;
     result.dY *= DR2D;
@@ -137,12 +133,11 @@ vector<Pos> IntersectRectangle(const PV& satPV,
         return vResult;
     const CMatrix transform = rotation * frame;
 
-    // Use the currently selected GisMath ellipsoid, including its polar radius.
-    CVector equator(3),pole(3);
-    if (!GisMath::LBH2XYZ(CVector(0.,0.,0.),equator) ||
-        !GisMath::LBH2XYZ(CVector(0.,DPI*0.5,0.),pole))
+    // Read both ellipsoid axes in one coordinate batch.
+    CVector axesGeo(0.,0.,0.,0.,DPI*0.5,0.),axesXYZ(6);
+    if (!GisMath::LBH2XYZ(axesGeo,axesXYZ))
         return vResult;
-    const double a = equator.GetX(), b = pole.GetZ();
+    const double a = axesXYZ(0), b = axesXYZ(5);
     const CVector observer(position.GetX()/a,position.GetY()/a,position.GetZ()/b);
     const double distance = observer.Length();
     if (!(distance > 1) || !std::isfinite(distance*distance))

@@ -47,9 +47,9 @@ bool BisectBoundary(Sample& left, Sample& right, double tolerance,
     return true;
 }
 
-BJTime PeriodCalendar(double time, bool beijing)
+BJTime PeriodCalendar(double time, DATE_TYPE timezone)
 {
-    CDate date(time,beijing ? BJ : UTC);
+    CDate date(time,timezone);
     int year, month, day, hour, minute;
     double seconds;
     if (!date.GetDate(year,month,day,hour,minute,seconds))
@@ -67,9 +67,15 @@ struct PeriodSample
     bool visible;
 };
 
-bool FinitePosition(const Pos& value)
+using SatelliteToolKitDetail::FinitePosition;
+
+Period MakePeriod(double start, double end, DATE_TYPE timezone)
 {
-    return std::isfinite(value.dX) && std::isfinite(value.dY) && std::isfinite(value.dZ);
+    Period period{};
+    period.stStart = PeriodCalendar(start,timezone);
+    period.stEnd = PeriodCalendar(end,timezone);
+    period.dDurationTime = (end-start)*DAYSEC;
+    return period;
 }
 
 bool ValidGround(const Pos& ground)
@@ -250,10 +256,7 @@ vector<Period> SamplePeriods(const vector<double>& knots, double maxStep,
     vector<Period> result;
     for (const TimeRange& range : ranges)
     {
-        Period period{};
-        period.stStart = PeriodCalendar(range.first,true);
-        period.stEnd = PeriodCalendar(range.second,true);
-        period.dDurationTime = (range.second-range.first)*DAYSEC;
+        Period period = MakePeriod(range.first,range.second,BJ);
         result.push_back(std::move(period));
     }
     return result;
@@ -263,17 +266,21 @@ vector<Period> GroundPeriods(const SatellitePos& satellite, const Pos& ground,
                              double horizontal, double vertical, ShapeType shape)
 {
     if (!ValidGround(ground) || !ValidTrack(satellite.vTimes,satellite.vECF) ||
-        !std::isfinite(horizontal) || !std::isfinite(vertical) ||
-        horizontal <= 0.0 || horizontal >= DPI/2 || vertical <= 0.0 || vertical >= DPI/2)
+        !SatelliteToolKitDetail::ValidFieldAngles(horizontal,vertical))
         return {};
     Pos target;
     if (!GisMath::LBH2XYZ(ground.dX,ground.dY,ground.dZ,target.dX,target.dY,target.dZ) ||
         !FinitePosition(target))
         return {};
+    const SatelliteToolKitDetail::GroundAttitude attitude(Pos{0,0,0},Rota_PRY);
     auto evaluate = [&](double time, double& value, bool& visible) {
-        return EvaluateGroundVisibility(InterpolateState(satellite.vTimes,satellite.vECF,time),
-                                        target,Pos{0,0,0},horizontal,vertical,Rota_PRY,
-                                        shape,visible,value);
+        SatelliteToolKitDetail::GroundVisibility result;
+        if (!SatelliteToolKitDetail::EvaluateGroundView(
+                InterpolateState(satellite.vTimes,satellite.vECF,time),target,attitude,
+                horizontal,vertical,shape,result)) return false;
+        value = result.margin;
+        visible = result.visible;
+        return true;
     };
     return SamplePeriods(satellite.vTimes,60.0*SECDAY,{},evaluate);
 }
@@ -335,6 +342,8 @@ vector<Period> VisiblePeriod(const BJTime& stStartTime,
     if (!GisMath::LBH2XYZ(stPos.dX*DD2R,stPos.dY*DD2R,0,ground(0),ground(1),ground(2)))
         return {};
     const Pos groundPV = {ground(0),ground(1),ground(2)};
+    const SatelliteToolKitDetail::GroundAttitude attitude(satPRY,emRotate);
+    const double verticalTangent = tan(dVAngle);
 
     auto ecfAt = [&](double time, PV& state) {
         const CVector teme = orbit.CalPV(time);
@@ -347,15 +356,14 @@ vector<Period> VisiblePeriod(const BJTime& stStartTime,
     // One ECF predicate owns occultation, body attitude, and the off-axis angle
     // for coarse samples, closest-point refinement, and boundary bisection.
     auto sampleAt = [&](double time, double& angle, bool& inView) {
-        CVector direction;
         PV state;
         if (!ecfAt(time,state))
             return false;
-        inView = false;
-        if (JudgeIsInsert(state,groundPV,satPRY,emRotate,direction,angle))
-            inView = FieldOfViewVisible(dHAngle,dVAngle,angle,direction,emType);
-        else
-            angle = DBL_MAX;
+        SatelliteToolKitDetail::GroundVisibility result;
+        const bool valid = SatelliteToolKitDetail::EvaluateGroundView(
+            state,groundPV,attitude,dHAngle,dVAngle,emType,result);
+        inView = valid && result.visible;
+        angle = valid && result.forward ? result.angle : DBL_MAX;
         return true;
     };
     auto visibleAt = [&](double time, bool& inView) {
@@ -492,10 +500,10 @@ vector<Period> VisiblePeriod(const BJTime& stStartTime,
         if (!ecfAt(time,state))
             return false;
         const CVector position(state.stP.dX,state.stP.dY,state.stP.dZ);
-        const CMatrix rotation = CalSatRoteMatrix(state,satPRY,emRotate);
+        const CMatrix rotation = attitude.Frame(state);
         for (int sign : {1,-1})
         {
-            const CVector ray = CVector(0,sign*tan(dVAngle),1) * rotation;
+            const CVector ray = CVector(0,sign*verticalTangent,1) * rotation;
             Pos hit;
             if (SatelliteToolKitDetail::GroundIntersection(position,ray,hit))
                 points[sign > 0 ? positiveIndex : negativeIndex] = hit;
@@ -505,10 +513,7 @@ vector<Period> VisiblePeriod(const BJTime& stStartTime,
     vector<Period> result;
     for (const Range& range : merged)
     {
-        Period period{};
-        period.stStart = PeriodCalendar(range.first,false);
-        period.stEnd = PeriodCalendar(range.second,false);
-        period.dDurationTime = (range.second-range.first)*DAYSEC;
+        Period period = MakePeriod(range.first,range.second,UTC);
         period.vLLa.resize(4);
         if (!footprint(range.first,period.vLLa,0,3) || !footprint(range.second,period.vLLa,1,2))
             return {};
@@ -519,7 +524,7 @@ vector<Period> VisiblePeriod(const BJTime& stStartTime,
 vector<Period> VisiblePeriod(const SatellitePos& eye,
                              const SatellitePos& target, float angle)
 {
-    if (!std::isfinite(angle) || angle <= 0.0f || angle >= DPI/2 ||
+    if (!SatelliteToolKitDetail::ValidHalfAngle(angle) ||
         !ValidTrack(eye.vTimes,eye.vJ2000) || !ValidTrack(target.vTimes,target.vJ2000))
         return {};
     const double start = (std::max)(eye.vTimes.front(),target.vTimes.front());

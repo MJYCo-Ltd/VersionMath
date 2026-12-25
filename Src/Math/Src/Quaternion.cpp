@@ -7,6 +7,24 @@
 using namespace std;
 using namespace Math;
 
+namespace {
+void RotationCoefficients(double x, double y, double z, double s,
+                          double& x1, double& y1, double& z1,
+                          double& x2, double& y2, double& z2,
+                          double& x3, double& y3, double& z3)
+{
+    x1=1.0 - 2.0*(y*y+z*z);
+    y1=2.0*(x*y+z*s);
+    z1=2.0*(x*z-y*s);
+    x2=2.0*(x*y-z*s);
+    y2=1.0 - 2.0*(x*x+z*z);
+    z2=2.0*(y*z+x*s);
+    x3=2.0*(x*z+y*s);
+    y3=2.0*(y*z-x*s);
+    z3=1.0 - 2.0*(x*x+y*y);
+}
+}
+
 CQuaternion::CQuaternion()
 {
     InitQuat();
@@ -24,7 +42,6 @@ CQuaternion::CQuaternion(const CQuaternion &rOther)
 CQuaternion::CQuaternion(double dx, double dy, double dz, double ds):
     m_dX(dx),m_dY(dy),m_dZ(dz),m_dS(ds)
 {
-    Normalize();
     InitCoefficient();
 }
 
@@ -142,15 +159,8 @@ bool CQuaternion::Rebuild(const CVector &vVec, double dphi)
         return(false);
     }
 
-    if(vVec.IsNormal())
-    {
-        double sphi = sin(dphi/2.0);
-        m_dX = vVec.GetX() * sphi;
-        m_dY = vVec.GetY() * sphi;
-        m_dZ = vVec.GetZ() * sphi;
-        m_dS = cos(dphi/2.0);
-    }
-    else
+    double x = vVec.GetX(), y = vVec.GetY(), z = vVec.GetZ();
+    if(!vVec.IsNormal())
     {
         /// 复制值
         CVector vTmp = vVec;
@@ -158,13 +168,16 @@ bool CQuaternion::Rebuild(const CVector &vVec, double dphi)
         /// 将向量归一化
         vTmp.Normalize();
 
-        /// 进行旋转
-        double sphi = sin(dphi/2.0);
-        m_dX = vTmp.GetX() * sphi;
-        m_dY = vTmp.GetY() * sphi;
-        m_dZ = vTmp.GetZ() * sphi;
-        m_dS = cos(dphi/2.0);
+        x = vTmp.GetX();
+        y = vTmp.GetY();
+        z = vTmp.GetZ();
     }
+
+    double sphi = sin(dphi/2.0);
+    m_dX = x * sphi;
+    m_dY = y * sphi;
+    m_dZ = z * sphi;
+    m_dS = cos(dphi/2.0);
 
     m_bNeedInitCoefficient=true;
     return(true);
@@ -178,25 +191,29 @@ void CQuaternion::InitQuat()
 {
     m_dX = m_dY = m_dZ = 0.;
     m_dS = 1.0;
+    m_bNeedInitCoefficient = true;
 }
 
 /// 初始化系数
 void CQuaternion::InitCoefficient()
 {
-    m_dX1=1.0 - 2.0*(m_dY*m_dY+m_dZ*m_dZ);
-    m_dY1=2.0*(m_dX*m_dY+m_dZ*m_dS);
-    m_dZ1=2.0*(m_dX*m_dZ-m_dY*m_dS);
-    m_dX2=2.0*(m_dX*m_dY-m_dZ*m_dS);
-    m_dY2=1.0 - 2.0*(m_dX*m_dX+m_dZ*m_dZ);
-    m_dZ2=2.0*(m_dY*m_dZ+m_dX*m_dS);
-    m_dX3=2.0*(m_dX*m_dZ+m_dY*m_dS);
-    m_dY3=2.0*(m_dY*m_dZ-m_dX*m_dS);
-    m_dZ3=1.0 - 2.0*(m_dX*m_dX+m_dY*m_dY);
+    if(!m_bNeedInitCoefficient)
+    {
+        return;
+    }
+
+    Normalize();
+    RotationCoefficients(m_dX,m_dY,m_dZ,m_dS,
+                         m_dX1,m_dY1,m_dZ1,
+                         m_dX2,m_dY2,m_dZ2,
+                         m_dX3,m_dY3,m_dZ3);
+    m_bNeedInitCoefficient = false;
 }
 
 /// 将四元数归一化
 void CQuaternion::Normalize()
 {
+    m_bNeedInitCoefficient = true;
     double dNormal = Norm();
     if(0. == dNormal)
     {
@@ -229,12 +246,7 @@ CMatrix CQuaternion::GetMatrix()
         return(matTmp);
     }
 
-    if(m_bNeedInitCoefficient)
-    {
-        Normalize();
-        InitCoefficient();
-        m_bNeedInitCoefficient = false;
-    }
+    InitCoefficient();
 
     /// 构建旋转矩阵
     matTmp(0,0) = m_dX1;
@@ -303,6 +315,7 @@ CQuaternion& CQuaternion::operator +=(const CQuaternion& rOther)
     m_dY += rOther.m_dY;
     m_dZ += rOther.m_dZ;
     m_dS += rOther.m_dS;
+    m_bNeedInitCoefficient = true;
 
     return(*this);
 }
@@ -313,6 +326,7 @@ CQuaternion& CQuaternion::operator -=(const CQuaternion& rOther)
     m_dY -= rOther.m_dY;
     m_dZ -= rOther.m_dZ;
     m_dS -= rOther.m_dS;
+    m_bNeedInitCoefficient = true;
 
     return(*this);
 }
@@ -323,6 +337,7 @@ CQuaternion& CQuaternion::operator *=(double dScal)
     m_dY *= dScal;
     m_dZ *= dScal;
     m_dS *= dScal;
+    m_bNeedInitCoefficient = true;
 
     return(*this);
 }
@@ -330,29 +345,6 @@ CQuaternion& CQuaternion::operator *=(double dScal)
 /// *=操作符
 CQuaternion& CQuaternion::operator *=(const CQuaternion& rOther)
 {
-/*
-    /// 另一种计算方法
-    CVector v1(m_dX,m_dY,m_dZ);
-    CVector v2(rOther.m_dX,rOther.m_dY,rOther.m_dZ);
-    CVector vOut;
-
-    double w = (m_dS * rOther.m_dS) - CVecMat::Dot(v1,v2);
-
-    vOut = CVecMat::Cross(v1, v2);
-
-    v1 *= w;
-    v2 *= w;
-
-    vOut += v1;
-    vOut += v2;
-
-    m_dX = vOut.GetX();
-    m_dY = vOut.GetY();
-    m_dZ = vOut.GetZ();
-    m_dS = w;
-
-    return(*this);
-*/
     /// 计算乘后的结果
     double dX = rOther.m_dS*m_dX + rOther.m_dX*m_dS + rOther.m_dY*m_dZ - rOther.m_dZ*m_dY;
     double dY = rOther.m_dS*m_dY - rOther.m_dX*m_dZ + rOther.m_dY*m_dS + rOther.m_dZ*m_dX;
@@ -462,12 +454,7 @@ bool CQuaternion::Translate(const CVector &vIn, CVector &vOut)
 {
     if(vIn.Size() > 2)
     {
-        if(m_bNeedInitCoefficient)
-        {
-            Normalize();
-            InitCoefficient();
-            m_bNeedInitCoefficient = false;
-        }
+        InitCoefficient();
 
         double matrix[3][3] = {
             {m_dX1,m_dY1,m_dZ1},
@@ -534,27 +521,17 @@ CQuaternion operator / (const CQuaternion& rOne, const CQuaternion& rTwo)
 
 CVector operator * (const CQuaternion& q,const CVector& v)
 {
-    /*
-    /// 另一种算法 来自Nvidia SDK
-    CVector uv, uuv;
-    CVector qvec(q.GetX(), q.GetY(), q.GetZ());
-    uv = CVecMat::Cross(qvec,v);
-    uuv = CVecMat::Cross(qvec,uv);
-    uv *= ( 2.0 * q.GetS() );
-    uuv *= 2.0;
-    return v + uv + uuv;
-    */
     double dqX = q.GetX(),
            dqY = q.GetY(),
            dqZ = q.GetZ(),
            dqS = q.GetS();
 
     // Keep the raw quaternion coefficients: GetMatrix() would normalize q.
-    double matrix[3][3] = {
-        {1.0 - 2.0*(dqY*dqY+dqZ*dqZ), 2.0*(dqX*dqY+dqZ*dqS), 2.0*(dqX*dqZ-dqY*dqS)},
-        {2.0*(dqX*dqY-dqZ*dqS), 1.0 - 2.0*(dqX*dqX+dqZ*dqZ), 2.0*(dqY*dqZ+dqX*dqS)},
-        {2.0*(dqX*dqZ+dqY*dqS), 2.0*(dqY*dqZ-dqX*dqS), 1.0 - 2.0*(dqX*dqX+dqY*dqY)}
-    };
+    double matrix[3][3];
+    RotationCoefficients(dqX,dqY,dqZ,dqS,
+                         matrix[0][0],matrix[0][1],matrix[0][2],
+                         matrix[1][0],matrix[1][1],matrix[1][2],
+                         matrix[2][0],matrix[2][1],matrix[2][2]);
     double p[3] = {v.GetX(),v.GetY(),v.GetZ()}, product[3];
     iauRxp(matrix,p,product);
     return CVector(product,3);

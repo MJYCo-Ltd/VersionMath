@@ -66,42 +66,17 @@ bool EvaluateSatelliteVisibility(const PV& satECIPV, const PV& satoTherECIPV,
 bool EllipseVisible(const PV& satECFPV, const Pos& station3DPos, const Pos& satPRY,
                double dVisibleHAngle, double dVisibleVAngle, RotateType eRotate)
 {
-    bool visible;
-    double margin;
-    return EvaluateGroundVisibility(satECFPV,station3DPos,satPRY,dVisibleHAngle,
-                                    dVisibleVAngle,eRotate,eEllipse,visible,margin) && visible;
+    SatelliteToolKitDetail::GroundVisibility result;
+    return SatelliteToolKitDetail::EvaluateGroundView(satECFPV,station3DPos,
+            SatelliteToolKitDetail::GroundAttitude(satPRY,eRotate),dVisibleHAngle,
+            dVisibleVAngle,eEllipse,result) && result.visible;
 }
 
 bool RectangleVisible(const PV& satECFPV, const Pos& station3DPos, const Pos& satPRY,
                       double dVisibleHAngle, double dVisibleVAngle, RotateType eRotate)
 {
-    bool visible;
-    double margin;
-    return EvaluateGroundVisibility(satECFPV,station3DPos,satPRY,dVisibleHAngle,
-                                    dVisibleVAngle,eRotate,eRectangle,visible,margin) && visible;
-}
-
-bool EvaluateGroundVisibility(const PV& satECFPV, const Pos& station3DPos,
-                              const Pos& satPRY, double horizontal, double vertical,
-                              RotateType rotation, ShapeType shape, bool& visible,
-                              double& margin)
-{
-    if (shape != eEllipse && shape != eRectangle)
-        return false;
-    double angle;
-    CVector vInsert;
-    const bool forward = JudgeIsInsert(satECFPV,station3DPos,satPRY,rotation,vInsert,angle);
-    if (!std::isfinite(angle))
-        return false;
-    // Off-axis angle remains useful outside the view: an interior minimum
-    // supplies a seed for a pass shorter than the orbit sampling interval.
-    margin = (std::min)(horizontal,vertical)-angle;
-    visible = false;
-    if (forward)
-    {
-        visible = FieldOfViewVisible(horizontal,vertical,angle,vInsert,shape,&margin);
-    }
-    else if (margin >= 0.0)
-        margin = -margin-1e-12;
-    return true;
+    SatelliteToolKitDetail::GroundVisibility result;
+    return SatelliteToolKitDetail::EvaluateGroundView(satECFPV,station3DPos,
+            SatelliteToolKitDetail::GroundAttitude(satPRY,eRotate),dVisibleHAngle,
+            dVisibleVAngle,eRectangle,result) && result.visible;
 }

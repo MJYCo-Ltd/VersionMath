@@ -51,11 +51,8 @@ bool SampleOrbit(BJTime start, BJTime end, const SatelliteToolKitDetail::Millise
         const double mjd = time.mjd;
         CVector j2000, ecf;
         if (!propagate(mjd,time.elapsed,j2000,ecf) ||
-            j2000.Size() != 6 || ecf.Size() != 6)
+            !SatelliteToolKitDetail::FiniteState(j2000) || !SatelliteToolKitDetail::FiniteState(ecf))
             return false;
-        for (int j=0; j<6; ++j)
-            if (!std::isfinite(j2000(j)) || !std::isfinite(ecf(j)))
-                return false;
         Pos& lla = result.vLLA[i];
         if (!GisMath::XYZ2LBH(ecf(0),ecf(1),ecf(2),lla.dX,lla.dY,lla.dZ))
             return false;
@@ -279,11 +276,8 @@ bool SatelliteToolKitDetail::J2000State(const Satellite_Element& elements,
     default:
         return false;
     }
-    if (result.Size() != 6)
+    if (!SatelliteToolKitDetail::FiniteState(result))
         return false;
-    for (int i=0; i<6; ++i)
-        if (!std::isfinite(result(i)))
-            return false;
     state = std::move(result);
     return true;
 }

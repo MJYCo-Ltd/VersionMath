@@ -8,15 +8,45 @@ using namespace std;
 using namespace Numerical;
 using namespace Math;
 
+namespace {
+class InterpolationWorkspace
+{
+public:
+    InterpolationWorkspace(int count, const double* nodes, const double* values)
+        : m_data(nullptr)
+    {
+        if (count <= 0 || !nodes || !values)
+            return;
+        m_data = count <= 3 ? m_local : CMemPool::GetInstance()->Create<double>(count);
+        if (m_data)
+            memcpy(m_data,values,sizeof(*m_data)*count);
+    }
+
+    ~InterpolationWorkspace()
+    {
+        if (m_data && m_data != m_local)
+            CMemPool::GetInstance()->Remove(m_data);
+    }
+
+    double* Data() { return m_data; }
+
+private:
+    InterpolationWorkspace(const InterpolationWorkspace&) = delete;
+    InterpolationWorkspace& operator=(const InterpolationWorkspace&) = delete;
+    double m_local[3];
+    double* m_data;
+};
+}
+
 /// 内维尔插值算法
 double Intpol::ItNeville(int nNum, const double *pdX, const double *pdY, double dX0)
 {
     int     i,k;                    // Loop counters
-    double* p = CMemPool::GetInstance()->Create<double>(nNum);  // Interpolation tableau
-    double  dY0;
-
-    /// 将值复制到新开辟的空间
-    memcpy(p,pdY,sizeof(*p)*nNum);
+    InterpolationWorkspace workspace(nNum,pdX,pdY);
+    double* p = workspace.Data();
+    if (!p)
+        return 0.;
+    double dY0;
 
     /// Neville 插值算法
     for (k=1;k<nNum;++k)
@@ -28,9 +58,6 @@ double Intpol::ItNeville(int nNum, const double *pdX, const double *pdY, double 
     }
 
     dY0 = p[nNum-1];
-
-    /// 删除开辟的空间
-    CMemPool::GetInstance()->Remove(p);
 
     return(dY0);
 }
@@ -67,11 +94,11 @@ double Intpol::ItLagrange(int nNum, const double *pdX, const double *pdY, double
 double Intpol::ItNewton(int nNum, const double *pdX, const double *pdY, double dX0)
 {
     int i, j;
-    double* p = CMemPool::GetInstance()->Create<double>(nNum);
-    double  dY0;
-
-    /// 将值复制到新开辟的空间
-    memcpy(p,pdY,sizeof(*p)*nNum);
+    InterpolationWorkspace workspace(nNum,pdX,pdY);
+    double* p = workspace.Data();
+    if (!p)
+        return 0.;
+    double dY0;
 
     /// Newton 插值算法
     for (j = 0; j < nNum - 1; ++j)
@@ -88,9 +115,6 @@ double Intpol::ItNewton(int nNum, const double *pdX, const double *pdY, double d
     {
         dY0 = dY0 * (dX0 - pdX[i]) + p[i];
     }
-
-    /// 删除开辟的空间
-    CMemPool::GetInstance()->Remove(p);
 
     return (dY0);
 }

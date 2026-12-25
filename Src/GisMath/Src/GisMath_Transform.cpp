@@ -33,6 +33,14 @@ Math::CVector LocalOffsetEndXYZ(double lon, double lat,
     return Math::CVector(x + global(0), y + global(1), z + global(2));
 }
 
+Math::CVector GlobalDeltaToLocal(double lon, double lat,
+                                 double x1, double y1, double z1,
+                                 double x2, double y2, double z2)
+{
+    return GisMath::GLOBAL2LOCAL(lon, lat)
+         * Math::CVector(x2 - x1, y2 - y1, z2 - z1);
+}
+
 bool GeoEndFromLocal(const geod_geodesic& ellipsoid,
                      double lon, double lat, double height,
                      const Math::CVector& offset,
@@ -54,8 +62,9 @@ Math::CVector GeoDeltaToLocal(double dLon1, double dLat1, double dHeight1,
         !GisLBH2XYZ(ellipsoid, dLon2, dLat2, dHeight2, xyz2[0], xyz2[1], xyz2[2]))
         return Math::CVector();
 
-    Math::CVector vGlobal(xyz2[0] - xyz1[0], xyz2[1] - xyz1[1], xyz2[2] - xyz1[2]);
-    return GisMath::GLOBAL2LOCAL(dLon1, dLat1) * vGlobal;
+    return GlobalDeltaToLocal(dLon1, dLat1,
+                              xyz1[0], xyz1[1], xyz1[2],
+                              xyz2[0], xyz2[1], xyz2[2]);
 }
 
 /// 从站心 ENU 向量计算方位角、俯仰角和距离
@@ -184,8 +193,9 @@ int GisMath::CalAzElXYZ(double dX1, double dY1, double dZ1, double dX2, double d
     if (!GisXYZ2LBH(ellipsoid,dX1,dY1,dZ1,dLon,dLat,dHeight))
         return 0;
 
-    Math::CVector vLocal = GisMath::GLOBAL2LOCAL(dLon,dLat)
-                         * Math::CVector(dX2-dX1,dY2-dY1,dZ2-dZ1);
+    Math::CVector vLocal = GlobalDeltaToLocal(dLon, dLat,
+                                              dX1, dY1, dZ1,
+                                              dX2, dY2, dZ2);
     LocalVectorToAzEl(vLocal,dAzim,dElev,dDist);
 
     return(0);

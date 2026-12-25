@@ -94,24 +94,10 @@ bool CIRESInfo::GetBulletinB(double dMJD,BulletinB& bulletinB) const
     }
 
 
-    if (m_unCount == 1)
+    int nPos = 0;
+    if (m_unCount >= 3)
     {
-        bulletinB.dPX = m_vPx[0];
-        bulletinB.dPY = m_vPy[0];
-        bulletinB.dUT1_UTC = m_vUt1_Utc[0];
-    }
-    else if (m_unCount == 2)
-    {
-        bulletinB.dPX = Intpol::ItLagrange(2,&m_vMJD[0],
-                &m_vPx[0],dMJD);
-        bulletinB.dPY = Intpol::ItLagrange(2,&m_vMJD[0],
-                &m_vPy[0],dMJD);
-        bulletinB.dUT1_UTC = Intpol::ItLagrange(2,&m_vMJD[0],
-                &m_vUt1_Utc[0],dMJD);
-    }
-    else if(m_unCount >= 3)
-    {
-        int nPos = (int)(dMJD-m_vMJD[0]);
+        nPos = (int)(dMJD-m_vMJD[0]);
 
         /// 防止向上访问越界
         if (nPos > int(m_unCount - 3))
@@ -125,13 +111,23 @@ bool CIRESInfo::GetBulletinB(double dMJD,BulletinB& bulletinB) const
             nPos = 0;
         }
 
-        bulletinB.dPX = Intpol::ItNewton(3,&m_vMJD[nPos],
-                                        &m_vPx[nPos],dMJD);
-        bulletinB.dPY = Intpol::ItNewton(3,&m_vMJD[nPos],
-                                        &m_vPy[nPos],dMJD);
-        bulletinB.dUT1_UTC = Intpol::ItNewton(3,&m_vMJD[nPos],
-                                              &m_vUt1_Utc[nPos],dMJD);
     }
+
+    const auto interpolate = [&](const vector<double>& values)
+    {
+        if (m_unCount == 1)
+        {
+            return values[0];
+        }
+        if (m_unCount == 2)
+        {
+            return Intpol::ItLagrange(2,&m_vMJD[0],&values[0],dMJD);
+        }
+        return Intpol::ItNewton(3,&m_vMJD[nPos],&values[nPos],dMJD);
+    };
+    bulletinB.dPX = interpolate(m_vPx);
+    bulletinB.dPY = interpolate(m_vPy);
+    bulletinB.dUT1_UTC = interpolate(m_vUt1_Utc);
 
     return(true);
 }

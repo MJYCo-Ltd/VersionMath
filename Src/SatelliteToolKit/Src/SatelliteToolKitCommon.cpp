@@ -20,6 +20,8 @@ using namespace Math;
 
 namespace {
 bool SphereBlocked(const CVector& first, const CVector& second, const CVector* ray = nullptr);
+bool GroundDirection(const PV& satECFPV, const Pos& station3DPos,
+                     const CMatrix& matrix, CVector& vInsert, double& dAngle);
 }
 
 /// 判断时间是否有效
@@ -47,14 +49,13 @@ bool JudgeTimeValid(const BJTime &stStartTime, const BJTime &stEndTime,
     return(true);
 }
 
-/// 判断点是与载荷平面相交
-bool JudgeIsInsert(const PV& satECFPV, const Pos& station3DPos, const Pos& satPRY,
-                   RotateType eRotate, CVector& vInsert, double& dAngle)
+namespace {
+bool GroundDirection(const PV& satECFPV, const Pos& station3DPos,
+                     const CMatrix& tmpMatrix, CVector& vInsert, double& dAngle)
 {
     /// 构建卫星本体到全局的转换矩阵
     CVector Pos(satECFPV.stP.dX,satECFPV.stP.dY,satECFPV.stP.dZ);
 
-    CMatrix tmpMatrix = CalSatRoteMatrix(satECFPV,satPRY,eRotate);
 
     CVector StationPos(station3DPos.dX,station3DPos.dY,station3DPos.dZ);
     CVector vGlobal = StationPos - Pos;
@@ -84,6 +85,7 @@ bool JudgeIsInsert(const PV& satECFPV, const Pos& station3DPos, const Pos& satPR
         vInsert *= dScale;
         return(true);
     }
+}
 }
 
 bool InsertEllipseEarth(const Pos&rPos1, const Pos& rPos2)
@@ -148,31 +150,36 @@ bool SatelliteToolKitDetail::EllipsoidBlocked(const CVector& vR1, const CVector&
     }
     return(false);
 }
-/// 计算旋转矩阵
-CMatrix CalSatRoteMatrix(const PV& satPV, const Pos& satPRY, RotateType eRotate)
-{
-    CMatrix tmpMatrix = CalSatMatrix(satPV);
-
-    /// 如果姿态角没有设置
-    if(fabs(satPRY.dX) < DF_ZERO && fabs(satPRY.dY) < DF_ZERO
-      && fabs(satPRY.dZ) < DF_ZERO)
-    {
-        return(tmpMatrix);
-    }
-
-
-    CMatrix matRotate = CalRotateMatrix(satPRY,eRotate);
-
-
-    return(matRotate*tmpMatrix);
-}
-
 namespace SatelliteToolKitDetail {
+GroundAttitude::GroundAttitude(const Pos& attitude, RotateType order)
+    : zero(fabs(attitude.dX) < DF_ZERO && fabs(attitude.dY) < DF_ZERO && fabs(attitude.dZ) < DF_ZERO)
+{
+    if (!zero) rotation = CalRotateMatrix(attitude,order);
+}
+CMatrix GroundAttitude::Frame(const PV& state) const
+{
+    if (zero) return CalSatMatrix(state);
+    return rotation*CalSatMatrix(state);
+}
+bool EvaluateGroundView(const PV& state, const Pos& ground, const GroundAttitude& attitude,
+                        double horizontal, double vertical, ShapeType shape, GroundVisibility& result)
+{
+    if (shape != eEllipse && shape != eRectangle) return false;
+    CVector direction;
+    result.forward = GroundDirection(state,ground,attitude.Frame(state),direction,result.angle);
+    result.visible = false;
+    if (!std::isfinite(result.angle)) return false;
+    result.margin = (std::min)(horizontal,vertical)-result.angle;
+    if (result.forward)
+        result.visible = FieldOfViewVisible(horizontal,vertical,result.angle,direction,shape,&result.margin);
+    else if (result.margin >= 0.0)
+        result.margin = -result.margin-1e-12;
+    return true;
+}
 namespace {
 bool PrepareStationFrame(const Pos& geoRadians, const Pos& positionEcf, StationFrame& out)
 {
-    if (!std::isfinite(positionEcf.dX) ||
-        !std::isfinite(positionEcf.dY) || !std::isfinite(positionEcf.dZ))
+    if (!FinitePosition(positionEcf))
         return false;
     out.position = positionEcf;
     const CMatrix rotation = GisMath::GLOBAL2LOCAL(geoRadians.dX,geoRadians.dY);
@@ -184,14 +191,12 @@ bool PrepareStationFrame(const Pos& geoRadians, const Pos& positionEcf, StationF
 }
 bool PrepareStation(const Pos& geoRadians, const Pos& positionEcf, StationFrame& out)
 {
-    if (!std::isfinite(geoRadians.dX) || !std::isfinite(geoRadians.dY) ||
-        !std::isfinite(geoRadians.dZ)) return false;
+    if (!FinitePosition(geoRadians)) return false;
     return PrepareStationFrame(geoRadians,positionEcf,out);
 }
 bool PrepareStation(const Pos& geoRadians, StationFrame& out)
 {
-    if (!std::isfinite(geoRadians.dX) || !std::isfinite(geoRadians.dY) ||
-        !std::isfinite(geoRadians.dZ)) return false;
+    if (!FinitePosition(geoRadians)) return false;
     Pos position;
     if (!GisMath::LBH2XYZ(geoRadians.dX,geoRadians.dY,geoRadians.dZ,
                           position.dX,position.dY,position.dZ)) return false;
@@ -260,11 +265,8 @@ bool SatelliteBodyFrame(const PV& state, CMatrix& frame)
 
 bool SatelliteBodyFrame(const CVector& vPV, CMatrix& frame, double* speed)
 {
-    if (vPV.Size() != 6)
+    if (!SatelliteToolKitDetail::FiniteState(vPV))
         return false;
-    for (int i=0; i<6; ++i)
-        if (!std::isfinite(vPV(i)))
-            return false;
     /// 构建卫星本体到全局的转换矩阵
     CVector Pos(vPV.slice(0,2));
     CVector rZ = -Pos;

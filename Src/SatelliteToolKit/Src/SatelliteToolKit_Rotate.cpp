@@ -28,11 +28,8 @@ Kepler InsertOrbit(const Math::CVector& vECI, double dAngle, const BJTime& stEpo
     SatelliteToolKitDetail::SetOrbitVelocity(vAdjustedECI,vGlobal,dVelocityLength);
 
     const Math::CVector vKepler = Satellite::CKepler::ClassicalElements(GM_Earth, vAdjustedECI);
-    if (vKepler.Size() != 6)
+    if (!SatelliteToolKitDetail::FiniteState(vKepler))
         return tmpKepler;
-    for (int i = 0; i < 6; ++i)
-        if (!std::isfinite(vKepler(i)))
-            return tmpKepler;
     return SatelliteToolKitDetail::VectorToKepler(vKepler, stEpoch);
 }
 

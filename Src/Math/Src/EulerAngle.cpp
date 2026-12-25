@@ -35,70 +35,24 @@ CMatrix CEulerAngle::CreateMatrix(double dA, double dB, double dC, EULERROTATE t
 {
     double dTemp[3][3];
     iauIr(dTemp);
-    switch(type)
+    static const unsigned int axes[][3] = {
+        {0,1,0}, {0,1,2}, {0,2,0}, {0,2,1},
+        {1,0,1}, {1,0,2}, {1,2,0}, {1,2,1},
+        {2,0,1}, {2,0,2}, {2,1,0}, {2,1,2}
+    };
+    const int sequence = static_cast<int>(type);
+    if (sequence >= E121 && sequence <= E323)
     {
-    case E121:
-        iauRx(dA,dTemp);
-        iauRy(dB,dTemp);
-        iauRx(dC,dTemp);
-        break;
-    case E123:
-        iauRx(dA,dTemp);
-        iauRy(dB,dTemp);
-        iauRz(dC,dTemp);
-        break;
-    case E131:
-        iauRx(dA,dTemp);
-        iauRz(dB,dTemp);
-        iauRx(dC,dTemp);
-        break;
-    case E132:
-        iauRx(dA,dTemp);
-        iauRz(dB,dTemp);
-        iauRy(dC,dTemp);
-        break;
-    case E212:
-        iauRy(dA,dTemp);
-        iauRx(dB,dTemp);
-        iauRy(dC,dTemp);
-        break;
-    case E213:
-        iauRy(dA,dTemp);
-        iauRx(dB,dTemp);
-        iauRz(dC,dTemp);
-        break;
-    case E231:
-        iauRy(dA,dTemp);
-        iauRz(dB,dTemp);
-        iauRx(dC,dTemp);
-        break;
-    case E232:
-        iauRy(dA,dTemp);
-        iauRz(dB,dTemp);
-        iauRy(dC,dTemp);
-        break;
-    case E312:
-        iauRz(dA,dTemp);
-        iauRx(dB,dTemp);
-        iauRy(dC,dTemp);
-        break;
-    case E313:
-        iauRz(dA,dTemp);
-        iauRx(dB,dTemp);
-        iauRz(dC,dTemp);
-        break;
-    case E321:
-        iauRz(dA,dTemp);
-        iauRy(dB,dTemp);
-        iauRx(dC,dTemp);
-        break;
-    case E323:
-        iauRz(dA,dTemp);
-        iauRy(dB,dTemp);
-        iauRz(dC,dTemp);
-        break;
-    default:
-        break;
+        const double angles[3] = {dA,dB,dC};
+        for (unsigned int i=0; i<3; ++i)
+        {
+            switch (axes[sequence][i])
+            {
+            case 0: iauRx(angles[i],dTemp); break;
+            case 1: iauRy(angles[i],dTemp); break;
+            case 2: iauRz(angles[i],dTemp); break;
+            }
+        }
     }
 
     CMatrix tmpMatrix(dTemp,3,3);

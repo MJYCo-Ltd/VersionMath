@@ -78,16 +78,20 @@ Math::CVector KeplerState(const Kepler& elements)
                                                          elements.dRAAN,elements.dW,elements.dMA));
 }
 
-double BeijingMjd(const BJTime& time)
+double CalendarMjd(const BJTime& time,Aerospace::DATE_TYPE type)
 {
     return Aerospace::CDate(time.nYear,time.uMonth,time.uDay,time.uHour,time.uMinute,
-                            time.uSecond+time.uMSecond/1000.0,Aerospace::BJ).GetMJD();
+                            time.uSecond+time.uMSecond/1000.0,type).GetMJD();
+}
+
+double BeijingMjd(const BJTime& time)
+{
+    return CalendarMjd(time,Aerospace::BJ);
 }
 
 double UtcMjd(const BJTime& time)
 {
-    return Aerospace::CDate(time.nYear,time.uMonth,time.uDay,time.uHour,time.uMinute,
-                            time.uSecond+time.uMSecond/1000.0,Aerospace::UTC).GetMJD();
+    return CalendarMjd(time,Aerospace::UTC);
 }
 
 BJTime BeijingCalendar(double utcMjd)
@@ -141,6 +145,43 @@ bool MathRegression()
     const CQuaternion q(CVector::Z_AXIS, 0.5*3.14159265358979323846);
     const CVector qrot = q*x;
     ok &= Check(qrot.Size()==3 && Near(qrot(0),0,1e-12) && Near(qrot(1),-1,1e-12), "Math quaternion rotation");
+    // Seed every cache through a valid matrix before mutating it. In particular,
+    // do not read a fresh copy constructor's cache on the legacy implementation.
+    CQuaternion edited(CVecMat::Id(3));
+    ok &= CheckMatrix(edited.GetMatrix(),CVecMat::Id(3),"Math quaternion identity cache fixture");
+    edited.SetZ(1); edited.SetS(1);
+    const CVector raw=edited*x;
+    ok &= Check(raw.Size()==3 && Near(raw(0),-1,1e-12) && Near(raw(1),-2,1e-12) && Near(raw(2),0,1e-12),
+                "Math nonunit quaternion vector product retains raw coefficients");
+    ok &= CheckMatrix(edited.GetMatrix(),rz,"Math quaternion setters invalidate cached normalized matrix");
+    edited=CVecMat::Id(3);
+    edited.SetZ(1); edited.SetS(1);
+    CVector translated(3); translated=99;
+    ok &= Check(edited.Translate(x,translated) && translated.Size()==3 &&
+                Near(translated(0),0,1e-12) && Near(translated(1),-1,1e-12) && Near(translated(2),0,1e-12),
+                "Math quaternion Translate normalizes after setters");
+    edited=CVecMat::Id(3);
+    ok &= Check(edited.Translate(x,translated),"Math quaternion Translate seeds addition cache");
+    edited+=CQuaternion(CVector::Z_AXIS,DPI);
+    ok &= CheckMatrix(edited.GetMatrix(),rz,"Math quaternion addition invalidates cached matrix");
+    edited=CVecMat::R_z(DPI);
+    ok &= Check(edited.Translate(x,translated),"Math quaternion Translate seeds subtraction cache");
+    edited-=CQuaternion(CVecMat::Id(3));
+    ok &= CheckMatrix(edited.GetMatrix(),CVecMat::R_z(-DPI/2),"Math quaternion subtraction invalidates cached matrix");
+    const CQuaternion copied(edited);
+    const CVector copiedRaw=copied*x;
+    ok &= Check(copiedRaw.Size()==3 && Near(copiedRaw(0),0,1e-12) && Near(copiedRaw(1),1,1e-12),
+                "Math quaternion copy preserves rotation coefficients");
+    CQuaternion assigned(CVecMat::Id(3));
+    assigned=copied;
+    ok &= CheckMatrix(assigned.GetMatrix(),CVecMat::R_z(-DPI/2),"Math quaternion assignment refreshes destination cache");
+    ok &= Check(!assigned.Rebuild(CMatrix(2,2)),"Math quaternion rejects invalid rebuild matrix");
+    ok &= CheckMatrix(assigned.GetMatrix(),CVecMat::Id(3),"Math quaternion failed matrix rebuild restores identity cache");
+    assigned=rz;
+    ok &= Check(!assigned.Rebuild(CVector(2),0.7),"Math quaternion rejects short rebuild axis");
+    ok &= Check(assigned.Translate(x,translated) && translated.Size()==3 &&
+                Near(translated(0),1,1e-12) && Near(translated(1),0,1e-12) && Near(translated(2),0,1e-12),
+                "Math quaternion failed axis rebuild restores identity transform");
 
     CVector reused(6);
     reused.Resize(0);
@@ -259,6 +300,34 @@ bool MathRegression()
     ok &= CheckMatrix(Math::CYPRAngle::CreateMatrix(roll,pitch,yaw,Math::RPY),
                       Math::CEulerAngle::CreateMatrix(yaw,pitch,roll,Math::E321),
                       "Math RPY equals E321(yaw,pitch,roll)");
+    const Math::EULERROTATE repeatedTypes[]={Math::E121,Math::E131,Math::E212,Math::E232,Math::E313,Math::E323};
+    const CMatrix repeatedExpected[]={CVecMat::R_x(yaw)*ry*rx,CVecMat::R_x(yaw)*CVecMat::R_z(pitch)*rx,
+        CVecMat::R_y(yaw)*CVecMat::R_x(pitch)*CVecMat::R_y(roll),CVecMat::R_y(yaw)*CVecMat::R_z(pitch)*CVecMat::R_y(roll),
+        rzYaw*CVecMat::R_x(pitch)*CVecMat::R_z(roll),rzYaw*ry*CVecMat::R_z(roll)};
+    for(int order=0;order<6;++order)
+        ok &= CheckMatrix(Math::CEulerAngle::CreateMatrix(roll,pitch,yaw,repeatedTypes[order]),repeatedExpected[order],
+                          "Math repeated-axis Euler independent composition");
+    ok &= CheckMatrix(Math::CEulerAngle::CreateMatrix(roll,pitch,yaw,static_cast<Math::EULERROTATE>(12)),
+                      CVecMat::Id(3),"Math invalid Euler order returns identity");
+    const double polynomialX[]={-3,-1,0,2,4},polynomialY[]={16,4,1,1,9}; // (x-1)^2
+    for(int count:{0,-1})
+    {
+        ok &= CheckNear(Numerical::Intpol::ItNeville(count,polynomialX,polynomialY,-0.5),0,0,"Math Neville rejects nonpositive count");
+        ok &= CheckNear(Numerical::Intpol::ItNewton(count,polynomialX,polynomialY,-0.5),0,0,"Math Newton rejects nonpositive count");
+    }
+    ok &= Check(Numerical::Intpol::ItNeville(3,nullptr,polynomialY,0)==0 &&
+                Numerical::Intpol::ItNeville(3,polynomialX,nullptr,0)==0 &&
+                Numerical::Intpol::ItNewton(3,nullptr,polynomialY,0)==0 &&
+                Numerical::Intpol::ItNewton(3,polynomialX,nullptr,0)==0,
+                "Math polynomial interpolation rejects null input arrays");
+    for(int count:{1,3,5})
+    {
+        const double expected=count==1 ? 16 : 2.25;
+        ok &= CheckNear(Numerical::Intpol::ItNeville(count,polynomialX,polynomialY,-0.5),expected,1e-12,
+                        "Math Neville constant and quadratic interpolation with negative nodes");
+        ok &= CheckNear(Numerical::Intpol::ItNewton(count,polynomialX,polynomialY,-0.5),expected,1e-12,
+                        "Math Newton constant and quadratic interpolation with negative nodes");
+    }
     ok &= CheckNear(Math::zero_to_two_pi(-4*DPI-0.25),D2PI-0.25,1e-12,
                     "Math wraps negative multiple revolutions");
 
@@ -363,6 +432,15 @@ bool GisRegression()
         ok &= CheckNear(poleX,0,1e-6,"GIS pole X");
         ok &= CheckNear(poleY,0,1e-6,"GIS pole Y");
         ok &= CheckNear(poleZ,polarAxes[i],1e-6,"GIS ellipsoid semi-minor axis");
+        Math::CVector axesBatch;
+        ok &= Check(GisMath::LBH2XYZ(Math::CVector(0,0,0,0,halfPi,0),axesBatch) && axesBatch.Size()==6,
+                    "GIS deterministic equator and pole batch dimensions");
+        if(axesBatch.Size()==6)
+        {
+            ok &= CheckNear(axesBatch(0),axes[i],1e-6,"GIS deterministic batch semi-major axis");
+            ok &= CheckNear(axesBatch(5),polarAxes[i],1e-6,"GIS deterministic batch semi-minor axis");
+            for(int axis:{1,2,3,4}) ok &= CheckNear(axesBatch(axis),0,1e-6,"GIS deterministic batch equator and pole zero components");
+        }
         const double lon=1.17, lat=-0.63, height=1234.5;
         double xx=0,yy=0,zz=0,ll=0,bb=0,hh=0;
         ok &= Check(GisMath::LBH2XYZ(lon,lat,height,xx,yy,zz), "GIS geodetic forward conversion");
@@ -386,7 +464,7 @@ bool GisRegression()
     for(int worker=0;worker<5;++worker)
         gisWorkers.push_back(std::thread([&,worker]() {
             Math::CVector input(60),output(60);
-            for(int i=0;i<20;++i) { input(i*3)=0; input(i*3+1)=0; input(i*3+2)=0; }
+            for(int i=0;i<20;++i) { input(i*3)=0; input(i*3+1)=i%2 ? halfPi : 0; input(i*3+2)=0; }
             for(int iteration=0;iteration<100;++iteration)
             {
                 GisMath::InitGis(types[(worker+iteration)%5]);
@@ -396,8 +474,9 @@ bool GisRegression()
                 {
                     bool allMatch=true;
                     for(int point=0;point<20;++point)
-                        allMatch &= std::fabs(output(point*3)-equatorAxes[ellipsoid])<0.02 &&
-                                    std::fabs(output(point*3+1))<1e-6 && std::fabs(output(point*3+2))<1e-6;
+                        allMatch &= std::fabs(output(point*3)-(point%2 ? 0 : equatorAxes[ellipsoid]))<1e-6 &&
+                                    std::fabs(output(point*3+1))<1e-6 &&
+                                    std::fabs(output(point*3+2)-(point%2 ? polarAxes[ellipsoid] : 0))<1e-6;
                     matchesOneEllipsoid |= allMatch;
                 }
                 if(!matchesOneEllipsoid) gisBatchOk.store(false);
@@ -596,6 +675,26 @@ bool J2KeplerRegression()
 bool KeplerRegression()
 {
     bool ok=true;
+    const Math::CVector target(7200000,0.2,0.5,0.7,0.4,1.2),relative(120,-230,80,0.3,-0.7,0.2);
+    const Math::CVector chaser=Satellite::CKepler::CIR(target,relative,GM_Earth);
+    const Math::CVector recovered=Satellite::CKepler::RIC(chaser,target,GM_Earth);
+    ok &= Check(chaser.Size()==6 && recovered.Size()==6,"Satellite eccentric relative-state conversion dimensions");
+    if(recovered.Size()==6) for(int axis=0;axis<6;++axis)
+        ok &= CheckNear(recovered(axis),relative(axis),axis<3?0.02:1e-5,"Satellite CIR/RIC nonzero relative-state round trip");
+    const Math::CVector rebuilt=Satellite::CKepler::CIR(target,recovered,GM_Earth);
+    const Math::CVector firstPv=Satellite::CKepler::State(GM_Earth,chaser),rebuiltPv=Satellite::CKepler::State(GM_Earth,rebuilt);
+    ok &= Check(firstPv.Size()==6 && rebuiltPv.Size()==6,"Satellite relative-state PV round-trip dimensions");
+    if(firstPv.Size()==6 && rebuiltPv.Size()==6) for(int axis=0;axis<6;++axis)
+        ok &= CheckNear(rebuiltPv(axis),firstPv(axis),axis<3?0.02:1e-5,"Satellite relative-state round trip preserves physical PV");
+    const Math::CVector shortOrbit(5);
+    for(const Math::CVector& invalidRic:{Satellite::CKepler::RIC(shortOrbit,target,GM_Earth),Satellite::CKepler::RIC(target,shortOrbit,GM_Earth)})
+    {
+        ok &= Check(invalidRic.Size()==6,"Satellite short RIC returns historical six-component result");
+        if(invalidRic.Size()==6) for(int axis=0;axis<6;++axis)
+            ok &= CheckNear(invalidRic(axis),0,0,"Satellite short RIC returns zero components");
+    }
+    ok &= Check(Satellite::CKepler::CIR(shortOrbit,relative,GM_Earth).IsEmpty() &&
+                Satellite::CKepler::CIR(target,shortOrbit,GM_Earth).IsEmpty(),"Satellite short CIR returns historical empty result");
     const double cases[][6]={
         {7000000,0.0005,0.3,0.4,0.5,0.6},
         {7000000,0.0,0.3,0.4,0.5,0.6},
@@ -702,6 +801,15 @@ bool SatelliteRegression()
     const Math::CMatrix tod=Aerospace::CCoorSys::J20002TOD(mjd);
     double sofaTod[3][3];
     const Aerospace::CTimeSys j2000Time(mjd);
+    double sofaMod[3][3];
+    iauPmat76(DJM0,j2000Time.GetTT(),sofaMod);
+    ok &= CheckMatrix(Aerospace::CCoorSys::J20002MOD(mjd),Math::CMatrix(sofaMod,3,3),"Satellite J2000-to-MOD SOFA PMAT76");
+    for(double invalidMjd:{0.0,-1.0,0.5})
+    {
+        ok &= CheckMatrix(Aerospace::CCoorSys::J20002MOD(invalidMjd),Math::CVecMat::Id(3),"Satellite MOD invalid epoch identity");
+        ok &= CheckMatrix(Aerospace::CCoorSys::J20002TOD(invalidMjd),Math::CVecMat::Id(3),"Satellite TOD invalid epoch identity");
+        ok &= CheckMatrix(Aerospace::CCoorSys::J20002TEME(invalidMjd),Math::CVecMat::Id(3),"Satellite TEME invalid epoch identity");
+    }
     iauPnm80(DJM0,j2000Time.GetTT(),sofaTod);
     ok &= Check(tod.Row()==3 && tod.Col()==3,"Satellite J2000-to-TOD matrix shape");
     if(tod.Row()==3 && tod.Col()==3)
@@ -1163,6 +1271,69 @@ bool SatelliteRegression()
         }
     }
     const BJTime clipStart(2000,6,28,2,49,59,0),clipEnd(2000,6,28,2,50,1,0);
+    const Pos fixedAttitude={0.03,0.07,-0.02};
+    const double fixedHalfAngle=10*DD2R;
+    const std::vector<Period> pointed=VisiblePeriod(passStart,passEnd,visibleTle,station,Rota_PRY,
+                                                   fixedAttitude,fixedHalfAngle,fixedHalfAngle,eRectangle);
+    const std::vector<Period> unpointed=SampleTleVisibility(eRectangle,fixedHalfAngle);
+    ok &= Check(pointed.size()==1 && unpointed.size()==1,"Satellite fixed-attitude ground passage fixture");
+    if(pointed.size()==1 && unpointed.size()==1)
+    {
+        const double entry=UtcMjd(pointed[0].stStart),exit=UtcMjd(pointed[0].stEnd);
+        ok &= Check(std::fabs(entry-UtcMjd(unpointed[0].stStart))*86400>0.1 ||
+                    std::fabs(exit-UtcMjd(unpointed[0].stEnd))*86400>0.1,
+                    "Satellite fixed attitude changes ground passage boundaries");
+        Math::CVector stationXyz;
+        const bool stationReady=GisMath::LBH2XYZ(Math::CVector(station.dX*DD2R,station.dY*DD2R,station.dZ),stationXyz);
+        ok &= Check(stationReady && stationXyz.Size()==3,"Satellite fixed-attitude station Cartesian fixture");
+        const auto stateAt=[&](double instant,PV& state) {
+            SatellitePos point;
+            const BJTime calendar=BeijingCalendar(instant);
+            const bool propagated=SGP4(calendar,calendar,1000,near1,near2,point);
+            if(!propagated || point.vECF.size()!=1) return false;
+            state=point.vECF[0];
+            return true;
+        };
+        for(double instant:{entry-1/86400.0,(entry+exit)/2,exit+1/86400.0})
+        {
+            PV state{};
+            const bool propagated=stateAt(instant,state);
+            ok &= Check(propagated,"Satellite fixed-attitude instantaneous state fixture");
+            if(propagated && stationReady && stationXyz.Size()==3)
+            {
+                ok &= Check(RectangleVisible(state,Pos{stationXyz(0),stationXyz(1),stationXyz(2)},
+                                            fixedAttitude,fixedHalfAngle,fixedHalfAngle,Rota_PRY)==(instant>entry && instant<exit),
+                            "Satellite ground period agrees with instantaneous fixed-attitude visibility");
+                if(instant>entry && instant<exit)
+                {
+                    const Pos ground={stationXyz(0),stationXyz(1),stationXyz(2)};
+                    PV invalidState=state;
+                    invalidState.stV.dX=std::numeric_limits<double>::quiet_NaN();
+                    ok &= Check(!RectangleVisible(invalidState,ground,fixedAttitude,fixedHalfAngle,fixedHalfAngle,Rota_PRY),
+                                "Satellite ground field of view rejects nonfinite velocity");
+                }
+            }
+        }
+        ok &= Check(pointed[0].vLLa.size()==4,"Satellite fixed-attitude entry and exit footprints populated");
+        for(int endpoint=0;endpoint<2;++endpoint)
+        {
+            PV state{};
+            const bool propagated=stateAt(endpoint==0 ? entry : exit,state);
+            ok &= Check(propagated,"Satellite fixed-attitude footprint state fixture");
+            if(!propagated || pointed[0].vLLa.size()!=4) continue;
+            const Math::CMatrix attitude=Math::CYPRAngle::CreateMatrix(fixedAttitude.dX,fixedAttitude.dY,fixedAttitude.dZ,Math::PRY);
+            const std::vector<Pos> hits=Intersect(state,attitude,
+                std::vector<Pos>{{0,std::tan(fixedHalfAngle),1},{0,-std::tan(fixedHalfAngle),1}});
+            ok &= Check(hits.size()==2,"Satellite public fixed-attitude footprint rays hit Earth");
+            if(hits.size()==2) for(int side=0;side<2;++side)
+            {
+                const Pos& actual=pointed[0].vLLa[endpoint==0 ? (side==0 ? 0 : 3) : (side==0 ? 1 : 2)];
+                ok &= CheckNear(actual.dX,hits[side].dX,1e-4,"Satellite fixed-attitude endpoint footprint longitude direction");
+                ok &= CheckNear(actual.dY,hits[side].dY,1e-4,"Satellite fixed-attitude endpoint footprint latitude direction");
+                ok &= CheckNear(actual.dZ,hits[side].dZ,0.05,"Satellite fixed-attitude endpoint footprint surface height");
+            }
+        }
+    }
     const std::vector<Period> clipped=VisiblePeriod(clipStart,clipEnd,visibleTle,station,Rota_PRY,
                                                      zeroAttitude,10*DD2R,10*DD2R,eEllipse);
     ok &= Check(clipped.size()==1,"Satellite clipped visibility interval retained");
@@ -1184,6 +1355,11 @@ bool ToolkitRegression()
     const double base=60000.0;
     const Pos zero={0,0,0},ground={0,0,0};
     const PV eye={{7000000,0,0},{0,7500,0}};
+    ok &= Check(EllipseVisible(eye,Pos{6378137,0,0},zero,10*DD2R,DPI/2,Rota_PRY),
+                "Toolkit legacy single-point ellipse accepts right-angle vertical half angle on center line");
+    ok &= Check(IntersectCircle(eye,zero,Rota_PRY,0,10*DD2R).empty() &&
+                IntersectRectangle(eye,zero,Rota_PRY,10*DD2R,DPI/2).empty(),
+                "Toolkit footprint interfaces reject zero and right-angle half angles");
     const PV target={{6800000,0,0},{0,7400,0}};
     const PV original={{7000000,0,0},{100,7200,1300}};
     const double turn=0.23,speed=std::sqrt(100.0*100+7200.0*7200+1300.0*1300);
@@ -1357,34 +1533,39 @@ bool ToolkitRegression()
         {std::tan(horizontal),-std::tan(vertical),1},{std::tan(horizontal),std::tan(vertical),1},
         {-std::tan(horizontal),std::tan(vertical),1}};
     const Pos attitudes[]={zero,{0,15*DD2R,0}};
-    for(const Pos& attitude:attitudes)
+    for(GisMath::ELLIPSOID ellipsoid:{GisMath::WGS_84,GisMath::BJ_54,GisMath::WGS_72})
     {
-        const std::vector<Pos> actual=IntersectRectangle(nadir,attitude,Rota_PRY,horizontal,vertical);
-        const std::vector<Pos> expected=Intersect(nadir,Math::CYPRAngle::CreateMatrix(attitude.dX,attitude.dY,attitude.dZ,Math::PRY),rays);
-        bool corners=actual.size()>=4 && expected.size()==4;
-        for(const Pos& point:expected)
+        GisMath::InitGis(ellipsoid);
+        for(const Pos& attitude:attitudes)
         {
-            int matches=0;
-            for(const Pos& found:actual)
-                if(Near(found.dX,point.dX,1e-7) && Near(found.dY,point.dY,1e-7) && Near(found.dZ,point.dZ,0.05)) ++matches;
-            corners &= matches==1;
-        }
-        const Math::CMatrix rotation=Math::CYPRAngle::CreateMatrix(attitude.dX,attitude.dY,attitude.dZ,Math::PRY)*CalSatMatrix(nadir);
-        for(const Pos& point:actual)
-        {
-            Math::CVector xyz;
-            if(!GisMath::LBH2XYZ(Math::CVector(point.dX*DD2R,point.dY*DD2R,point.dZ),xyz))
+            const std::vector<Pos> actual=IntersectRectangle(nadir,attitude,Rota_PRY,horizontal,vertical);
+            const std::vector<Pos> expected=Intersect(nadir,Math::CYPRAngle::CreateMatrix(attitude.dX,attitude.dY,attitude.dZ,Math::PRY),rays);
+            bool corners=actual.size()>=4 && expected.size()==4;
+            for(const Pos& point:expected)
             {
-                corners=false;
-                continue;
+                int matches=0;
+                for(const Pos& found:actual)
+                    if(Near(found.dX,point.dX,1e-7) && Near(found.dY,point.dY,1e-7) && Near(found.dZ,point.dZ,0.05)) ++matches;
+                corners &= matches==1;
             }
-            const Math::CVector local=rotation*(xyz-Math::CVector(r,0,0));
-            corners &= local(2)>0 && (Near(std::fabs(local(0)/local(2)),std::tan(horizontal),1e-6) ||
-                                     Near(std::fabs(local(1)/local(2)),std::tan(vertical),1e-6));
+            const Math::CMatrix rotation=Math::CYPRAngle::CreateMatrix(attitude.dX,attitude.dY,attitude.dZ,Math::PRY)*CalSatMatrix(nadir);
+            for(const Pos& point:actual)
+            {
+                Math::CVector xyz;
+                if(!GisMath::LBH2XYZ(Math::CVector(point.dX*DD2R,point.dY*DD2R,point.dZ),xyz))
+                {
+                    corners=false;
+                    continue;
+                }
+                const Math::CVector local=rotation*(xyz-Math::CVector(r,0,0));
+                corners &= local(2)>0 && (Near(std::fabs(local(0)/local(2)),std::tan(horizontal),1e-6) ||
+                                         Near(std::fabs(local(1)/local(2)),std::tan(vertical),1e-6));
+            }
+            ok &= Check(corners && footprint(actual,attitude,horizontal,vertical),
+                        "Toolkit rectangular footprint includes four corners once and ordered edge points with attitude");
         }
-        ok &= Check(corners && footprint(actual,attitude,horizontal,vertical),
-                    "Toolkit rectangular footprint includes four corners once and ordered edge points with attitude");
-    }
+        }
+    GisMath::InitGis(GisMath::WGS_84);
     const std::vector<Pos> ellipse=IntersectCircle(nadir,zero,Rota_PRY,horizontal,vertical);
     ok &= Check(footprint(ellipse,zero,horizontal,vertical),
                 "Toolkit elliptical footprint spans two dimensions rather than a cos-cos line");
@@ -1438,6 +1619,15 @@ bool DataRegression(const std::string& root)
     Aerospace::BulletinB bulletin;
     const bool bulletinFound=Aerospace::CIRESInfo::GetInstance()->GetBulletinB(utc51544.GetMJD(),bulletin);
     bool ok=Check(bulletinFound,"Satellite IERS BulletinB lookup");
+    Aerospace::BulletinB interpolated;
+    ok &= Check(Aerospace::CIRESInfo::GetInstance()->GetBulletinB(51544.5,interpolated),"Satellite IERS half-day interpolation available");
+    ok &= CheckNear(interpolated.dPX,0.0433575,1e-10,"Satellite IERS interpolated polar X");
+    ok &= CheckNear(interpolated.dPY,0.37761125,1e-10,"Satellite IERS interpolated polar Y");
+    ok &= CheckNear(interpolated.dUT1_UTC,0.355053875,1e-10,"Satellite IERS interpolated UT1");
+    interpolated.dPX=1; interpolated.dPY=2; interpolated.dUT1_UTC=3;
+    ok &= Check(!Aerospace::CIRESInfo::GetInstance()->GetBulletinB(-1,interpolated) &&
+                interpolated.dPX==0 && interpolated.dPY==0 && interpolated.dUT1_UTC==0,
+                "Satellite failed IERS lookup clears all output fields");
     if(bulletinFound)
     {
         ok &= CheckNear(bulletin.dUT1_UTC,0.355499,1e-6,"Satellite IERS known UT1-UTC value");

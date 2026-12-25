@@ -145,17 +145,12 @@ std::vector<double> CalPDOP(const std::vector<Satellite_Element>& satellites,
                         state = &twoBody[j]->CalPV(beginSeconds[j]+elapsed);
                         rotation = j2000Matrix;
                     }
-                    if (state->Size()!=6)
+                    if (!FiniteState(*state))
                         return false;
-                    for (int k=0; k<6; ++k)
-                        if (!std::isfinite((*state)(k)))
-                            return false;
                     double inertial[] = {(*state)(0),(*state)(1),(*state)(2)}, fixed[3];
                     iauRxp(rotation,inertial,fixed);
-                    for (double component : fixed)
-                        if (!std::isfinite(component))
-                            return false;
                     const Pos ecf{fixed[0],fixed[1],fixed[2]};
+                    if (!FinitePosition(ecf)) return false;
                     Pos offset;
                     const double elevation = StationElevation(station,ecf,&offset);
                     if (!std::isfinite(elevation))

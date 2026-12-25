@@ -59,15 +59,16 @@ SGP4 固定采用 WGS72、改进模式和非交互解析，历元保留 JD 整�
 - 位置速度向量顺序为 `(x,y,z,vx,vy,vz)`，通常使用米和米每秒，受力结果为米每平方秒。三维位置、六维状态和批量三分量向量需按具体入口准备。
 - `CDate` 内部保存 UTC MJD。日历构造函数默认按北京时间解释，MJD 构造函数默认 UTC，建议显式指定 `DATE_TYPE`。`SetDateType` 改变日历显示方式，`GetMJD()` 仍返回 UTC。日期加减的单位为天，布尔有效条件实际为 MJD 大于零。
 - `CTimeSys` 从 UTC 出发。TAI 与 TT 依赖 SOFA 的闰秒数据，UT1 依赖 IERS，TCB 还包含项目保留的周期近似。不要将这些时间尺度的 MJD 混用。
-- `CCoorSys` 的日期参数按 UTC 输入，内部为岁差章动取 TT，为地球旋转取 UT1。MOD 和 TOD 分别使用 `iauPmat76` 与 `iauPnm80`。TEME 和 ECF 相关变换通过 `ProjectPrecessionNutation` 共用 IAU 1976/1980 模型及项目春分点修正。该函数调用四参数 `iauNut80`，保留月球升交点公式、`dpsi*cos(eps+deps)` 和 `-0.000009` 系数，不能直接换成 `iauEqeq94`。
+- `CCoorSys` 的日期参数按 UTC 输入，内部为岁差章动取 TT，为地球旋转取 UT1。J2000 到 MOD、TOD、TEME 共用 `DateRotation` 完成日期检查、UTC 到 TT 转换及矩阵构造。MOD 和 TOD 分别使用 `iauPmat76` 与 `iauPnm80`。TEME 和 ECF 相关变换通过 `ProjectPrecessionNutation` 共用 IAU 1976/1980 模型及项目春分点修正。该函数调用四参数 `iauNut80`，保留月球升交点公式、`dpsi*cos(eps+deps)` 和 `-0.000009` 系数，不能直接换成 `iauEqeq94`。
 - J2000 与 GCRF 之间另有固定小角矩阵。ECF 路径使用现有岁差章动、地球自转和极移模型。调用时应遵循具体函数名，不能仅凭头文件中泛称 ECI 就将所有惯性参考架视为相同。
 - 日期相关旋转入口对 `dMJD < 1` 返回单位矩阵。八个向量转换入口共用 `TransformVectors`，先检查维数和输出空间，再通过 `CVecMat::CalReault` 对每组三分量施加相同旋转。六维输入只分别旋转位置和速度，不额外加入旋转参考系的速度导数项。
 - `CKepler::State` 和 `CJ2::CalPV` 在共用传播函数内按原有 Z、X、Z 轴顺序构造旋转矩阵，直接用 SOFA `iauRxp` 原地旋转位置和速度，无需构造临时 `CMatrix`。二体实例走缓存的四元数路径。
+- `CKepler::RIC` 把追踪星与目标星的状态差转到目标轨道系，`CIR` 将相对位置和速度反算成追踪星根数。二者用 `PrepareRelativeFrame` 共用目标状态、VVLH 旋转和瞬时角速度。偏心轨道按 `(r × v) / |r| / |r|` 求角速度，保留两次除法的顺序。速度正向减去、反向加回旋转项。任一输入不足六维时，`RIC` 返回显式清零的六维向量，`CIR` 返回空向量。
 - 正角归一化使用 `iauAnp`。迭代残差仍保留有符号 `Modulo`，不能一概改成正角。
 
 `CIRESInfo` 是公报数据的统一持有者。`GetEarthOrientation` 从一条公报生成 UT1 MJD 和弧度极移，供 `GetUT1` 和 `EarthRotations` 使用，结果不跨调用缓存。`CCoorSys::TEME2ECF`、`CCoorSys::J20002ECF` 和混合星座 PDOP 使用同一份内部旋转实现，按需生成一套或两套矩阵。J2000 路径先算岁差章动，再将格林尼治平恒星时与春分点修正相加、归一化后旋转，最后施加极移。分两次旋转再相乘会改变舍入顺序，在卫星几何条件较差时可能放大 PDOP 偏差。
 
-公报中的 UT1−UTC 为秒，除以 `DAYSEC` 后加到 UTC MJD，极移由角秒转换为弧度。未加载或查询越界时使用零修正。单条记录只匹配与该条记录完全相同的 MJD，两条记录线性插值，三条及以上采用局部三点插值。文件由应用调用 `CIRESInfo::Init` 提供，本模块不会联网更新。
+公报中的 UT1−UTC 为秒，除以 `DAYSEC` 后加到 UTC MJD，极移由角秒转换为弧度。未加载或查询越界时使用零修正。每次 `GetBulletinB` 持有同一把读锁，为两个极移分量和 UT1−UTC 选取同一窗口。单条记录只匹配同一 MJD，两条用 `ItLagrange` 线性插值，三条及以上用 `ItNewton` 进行局部三点插值，末端窗口回退到最后三条记录。文件由应用调用 `CIRESInfo::Init` 提供，本模块不会联网更新。
 
 ## 外部资源与当前边界
 
