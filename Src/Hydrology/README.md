@@ -1,0 +1,114 @@
+# Hydrology · 静态库容与两期冲淤
+
+[公开接口](../../Inc/Hydrology/Volumes.h)是独立的 C++17 头文件。接入方准备已核准的样本、统一的量测基准、水平面积和计算范围，再调用 `Hydrology::Storage` 或 `Hydrology::Compare`。模块复用 [GisMath 的格网](../GisMath/README.md#规则经纬度高程格网)和 [Math 的补偿求和](../../Inc/Math/CompensatedSum.h)，不依赖界面、地图或 GIS 运行时。完整用例见 [VolumesCheck.cpp](VolumesCheck.cpp)。
+
+## 输入及可复算条件
+
+- `Survey` 是来源和只读格网视图。调用完成前保持样本存活且不变。要求非空工程、来源和正版本。当前仅接受 `EPSG:4326` 经纬度、`WGS84_ELLIPSOID_METRE` 椭球高和单位 `m`。水位 `Levels` 必须同工程、同高程基准、同单位，另带来源和正版本。水尺读数、正常高、地方基准和投影坐标须在外部可靠地转换并核准，声明字符串不能代替转换。
+- 样本中心为**顶点**，按北行到南行、行内自西向东排列。域覆盖首末样本中心之间的区域。用西南样本中心和东西、南北正步长描述网格。两期必须与唯一的 `Domain.layout` 在形状、原点和分辨率上精确一致，不容差对齐、不重采样。同源要求新版本严格递增。异源时调用方确认测期并指定先后。
+- `Domain` 指定工程、边界和水平面积各自的来源标识及版本。按北行优先传入 `(columns-1) × (rows-1)` 个 `Cell`。边界掩膜按整个单元纳入或排除，不裁剪边界穿过的部分单元。每个纳入单元必须显式提供两个三角形的正、有限**水平面积**，单位 `m2`。西南面为西北、西南、东南，东北面为西北、东南、东北。排除单元面积可填 0。经纬度步长仅用于标识格网。不要用度数相乘、坡面面积或显示网格估算面积。接口校验数值和标识，无法认证面积测量或边界授权。
+- 显式 NoData 可为有限数或 NaN，任一个顶点缺测就排除该面。两期取共同有效面。0 和负高程在未被声明为缺测时有效。单点能查到高度不代表可贡献面积。
+- 结果保存 `current` 和适用的 `previous`、格网、完整边界掩膜及面积、各版本、缺测标记、水位、单位和规则名。原始测量文件及基准转换记录由调用方按版本留存，方可复算。
+
+## 规则与状态
+
+沿用栅格面积积分和两期地形差分方法。规则 `linear_NW_SE_horizontal_area_positive_part_v1` 在每个三角形内按顶点线性变化，以输入水平面积为权重。库容用水位减底高程，淤积用新高程减旧高程，冲刷取相反数。三者复用 `Detail::IntegratePositive` 求正值区域水平面积和体积。
+
+全正的面按面积乘三个顶点值的平均数积分，全非正贡献 0。跨零时沿边线性求零交点，对正值小三角形或四边形积分。水面面积只计严格正水深，水平面刚好等于水位时为干。此法在上述分片线性模型内解析积分，允许部分浸湿，仍受原始分辨率、对角线选择、测量误差和掩膜离散化影响。无水系连通性判断，不模拟流量、洪水演进或闸门运行。冲淤为几何体积，不能直接换算为湿泥或干泥质量、可清运方量。
+
+`Storage.points` 按原水位顺序返回水位 m、水面面积 m² 和几何库容 m³。升序输入给出非降曲线，保留重复水位。`Compare.covered` 分列非负淤积量、非负冲刷量及有符号净变化 m³。净值按有符号高差另行补偿累计，避免两个大总量相减丢失小净值。只在 `indices` 给出的共同有效面使用 `vertexChangeM`。禁止用非 NaN 顶点自行补面。
+
+| 状态 | 使用约束 |
+| --- | --- |
+| `Complete` | 本次掩膜内全部面有效。只说明数据覆盖完整。 |
+| `Partial` | **仅有效面积小计**。同时呈现 `boundaryAreaM2`、`validAreaM2`、`missingAreaM2`、`coverageFraction`。不外推，不作全区总数。 |
+| `NoCoverage` / `EmptyBoundary` | 无共同有效面或边界为空。无曲线点、无冲淤量。零分母时覆盖率字段 0，须先看状态。 |
+| `InvalidInput` / `Incompatible` / `StaleSource` / `NumericError` | 数据无效、不兼容、版本失效或数值溢出。检查 `error`，不得使用数量或把默认字段当测量值。 |
+
+遍历和有效面准备随网格大小线性增长。曲线逐水位遍历有效面，差分只遍历一次有效面。面列表和结果元数据需额外内存。由业务调用线程安排计算，不在逐帧刷新中重复执行。
+
+### 现有积分器的适用范围
+
+[Math](../Math/README.md) 的 `CDE::Integ`、`CRK4::Step`、`CRKF78::Step`、`CGJ4::Step` 通过微分方程回调推进状态。直接用于本题仍须先求各面在不同水位的湿面积和断点，处理掩膜、缺测及正负分量。生产路径用同一套解析面公式和 `Math::CompensatedSum`，避免额外步进和回调。现有测地线 C 实现的 `accadd` 是其私有函数。通用累加器没有复制或改动该第三方实现。
+
+## 调用示例
+
+以下仅为合成算例。水平面积来自测试输入，与地理标签无换算关系。
+
+```cpp
+#include <Hydrology/Volumes.h>
+
+void example()
+{
+    using namespace Hydrology;
+    double oldZ[] = {-2, -2, -2, -2}, newZ[] = {0, 0, 0, 0};
+    Survey before{{"A", "bed", 1, "EPSG:4326", "WGS84_ELLIPSOID_METRE", "m"},
+                  {2, 2, 110, 30, 0.001, 0.001, oldZ, 4, -9999}};
+    Survey after = before;
+    after.source.version = 2;
+    after.grid.elevations = newZ;
+    Domain domain{"A", "mask", 1, "horizontal-areas", 1, "m2",
+                  {2, 2, 110, 30, 0.001, 0.001, "EPSG:4326"}, {{true, 3, 6}}};
+    Levels levels{"A", "level", 1, "WGS84_ELLIPSOID_METRE", "m", {0, 1, 2}};
+    auto curve = Storage(after, domain, levels);
+    auto delta = Compare(before, after, domain);
+    if (curve.status != Status::Complete || delta.status != Status::Complete) return;
+    // 0, 9, 18 m³. Deposition 18 m³, erosion 0 m³.
+}
+```
+
+## 可复跑验收
+
+在 MSVC x64 和 Qt 6 的命令行中设置 `VM_ROOT` 为本仓根目录，`VM_OUT` 为独立输出目录。在已有的独立构建目录运行以下命令。纯数值检查不链接 Qt 或 Math 动态库。
+
+```bat
+qmake "%VM_ROOT%\Src\Hydrology\VolumesCheck.pro" -spec win32-msvc CONFIG+=release "VERSIONMATH_OUT=%VM_OUT%"
+nmake /NOLOGO release
+"%VM_OUT%\VolumesCheck.exe" "%VM_ROOT%\Src\Hydrology\fixtures\flat-zones"
+```
+
+在另一构建目录可额外使用配套的既有 Math 库。设置 `VM_LIB` 为包含 `Math.lib` 和 `Math.dll` 的目录。
+
+```bat
+qmake "%VM_ROOT%\Src\Hydrology\VolumesCheck.pro" -spec win32-msvc CONFIG+=release CONFIG+=rk4_reference "VERSIONMATH_REFERENCE_LIB=%VM_LIB%" "VERSIONMATH_OUT=%VM_OUT%"
+nmake /NOLOGO release
+set "PATH=%VM_LIB%;%PATH%"
+"%VM_OUT%\VolumesCheckRK4.exe" "%VM_ROOT%\Src\Hydrology\fixtures\flat-zones"
+```
+
+两种入口均要求成功读取固定样本、退出码 0 且零失败。本次 Windows x64 Release 已通过两种检查及共享 `TerrainCheck`。常规浮点断言为 `|实测−期望| ≤ 1e−11 × max(|期望|, 1e−300)`，仅衡量合成数据的数值误差。测试还覆盖掩膜、升降坡、零值、异期缺测交集、错位、错误基准、版本和极端量级。参考模式单独调用 [CRK4::Step](../Math/Src/RK4.cpp)，按独立解析面积做八步积分。6 m² 斜坡的面积函数为 3H，H 从 0 到 2 得 6 m³。差分坡面正、负层面积分别为 2−H 和 4−H，积分到各自端点得 2 和 8 m³，净变化 −6 m³。RK4、手算和公开接口一致。
+
+### 同一米制样本的外部对照
+
+[flat-zones](fixtures/flat-zones) 提供三幅 5 × 2 的 ASCII 像元栅格、[水位](fixtures/flat-zones/levels.csv)及[手算值](fixtures/flat-zones/expected.csv)。每格 10 m × 10 m，前期全为 −1 m，掩膜纳入高程 +1 m 的三格和 −2 m 的四格，共 700 m²。平台间留有排除列，选中像元均为常高。测试在检查相邻选中格共享顶点一致后展开为 6 × 3 顶点，给每面 50 m²，地理标签仅用于索引。仅此构造保证像元法和三角面法可直接对照。**不要把该米制测试 ASC 当作经纬度工程文件导入 VMap，也不要把任意像元中心 DEM 直接改作等值顶点。**
+
+| 水位 m | −2 | −1 | 0 | 1 | 2 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 水面面积 m² | 0 | 400 | 400 | 400 | 700 |
+| 库容 m³ | 0 | 400 | 800 | 1200 | 1900 |
+
+淤积 600 m³，冲刷 400 m³，净增 200 m³。已在样本目录用 `sqlite3 -batch -bail :memory: ".read reference.sql"` 运行[独立逐格求和](fixtures/flat-zones/reference.sql)，与上述值及 C++ 结果在阈值内一致。SQL 只适用于这一无缺测的对照样本。SQLite 是通用数值交叉检查。
+
+下列 GIS 对照依据官方说明整理。本机未发现 QGIS 或 GRASS，**尚未实际运行**。本实现只参考公开方法，没有引入它们的源代码或运行库。复跑时使用单独的合成米制平面工程，例如给这三幅无投影文件统一指定 EPSG:32650。保持原点、像元大小、范围及方向，禁止重采样。该指定只适用于此夹具。
+
+1. [QGIS Raster Surface Volume](https://docs.qgis.org/4.4/en/docs/user_manual/processing_algs/qgis/rasteranalysis.html#raster-surface-volume)。用栅格计算器生成 `("boundary@1" = 1) * (2 - "current@1")`。对输出运行 `native:rastersurfacevolume`，`LEVEL=0`、`METHOD=0`，核对正体积。对 `("boundary@1" = 1) * ("current@1" < 2)` 同样积分，数值即湿面积。按表替换水位 2。对差值 `("boundary@1" = 1) * ("current@1" - "previous@1")` 和其相反数分别取正体积，原差值用 `METHOD=2` 验净值。
+2. [GRASS GIS r.volume](https://grass.osgeo.org/grass-stable/manuals/r.volume.html)。在独立米制工程中从样本目录执行下例，确保计算区域与输入格网一致。按表替换深度和湿面积表达式中的水位 2，给不同输出使用独立名称。比较 volume 列，湿指示值的积分表示水平面积。
+
+```sh
+r.in.gdal -o input=previous.asc output=prevbed
+r.in.gdal -o input=current.asc output=newbed
+r.in.gdal -o input=boundary.asc output=boundary
+g.region raster=newbed
+r.mapcalc "zone = if(boundary == 1, 1, null())"
+r.mapcalc "depth = max(2.0 - newbed, 0.0)"
+r.mapcalc "wet = if(newbed < 2, 1.0, 0.0)"
+r.mapcalc "dz = newbed - prevbed"
+r.mapcalc "deposit = max(dz, 0.0)"
+r.mapcalc "erode = max(-dz, 0.0)"
+for raster in depth wet deposit erode dz
+do
+    r.volume -p input="$raster" clump=zone
+done
+```
+
+正式计量前还须用测绘签发的多期同基准数据、已复核水平面积和边界，独立核验断面、覆盖率、分辨率收敛和误差限。此处不提供行业精度承诺。

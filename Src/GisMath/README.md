@@ -20,6 +20,29 @@
 
 **选择距离时先确定路径。** 地面两点沿椭球面的距离用 `CalArcLen`。从天线到卫星的空间斜距用 `CalAzElXYZ` 或 `CalAzElGeo`。这两种距离即使端点相同也通常不相等。
 
+## 规则经纬度高程格网
+
+[TerrainGrid.h](../../Inc/GisMath/TerrainGrid.h) 提供纯 C++17 的 `GisMath::TerrainGridView`、`TerrainGrid` 和 `TerrainGridSample`。该接口使用经纬度**度数**，先经度后纬度。调用方负责来源、版本和基准声明，统一高程单位，完成文件解析和转换。此处不读取文件、不推断基准、不做投影或垂直基准转换。
+
+- 传入西南样本中心、经纬两个正格距、行列数、连续双精度样本及可选缺测标记。样本从北向南排，每行从西向东。内存由调用方持有，格网视图存续期间不得移动、释放或更改。数据换版时构造新视图。
+- 建立视图时校验有限性、范围、尺寸及样本数量，使用 `IsValid()` 和 `ValidationError()` 判断结果。缺测标记可为指定有限数或显式 NaN。未声明的非有限样本使格网无效。合法负高程与零均保留。
+- `Sample(lon, lat)` 按原始样本在单元内做三角形重心插值，固定从西北向东南剖分，每次最多检查四个相邻单元。覆盖止于首末样本中心，不外推，不环绕日期变更线。格点缺测或相应三角形不完整时不跨孔补值。共边取可用侧，独立有效顶点可查询。
+- `BuildIndices()` 返回同一划分下的有效三角形。全缺测格网可以有效但没有可绘制面。仅 `TerrainGridStatus::Valid` 有可用高程，其他状态为 `InvalidGrid`、`InvalidCoordinate`、`OutsideCoverage`、`NoData`，高程为 NaN。`Height()` 只返回高程。
+- `ForEachTriangle` 按北行优先枚举每个单元的西南面、东北面和有效标志，含缺测面。`BuildIndices` 和 [Hydrology](../Hydrology/README.md) 共用此入口。两期同网格时用 `IsValidTriangle` 检查另一测期对应三个样本是否齐全。
+- [Math 三角网与简单多边形](../Math/README.md#三角网与简单多边形)负责直角坐标系中的三角网求交和简单环剖分。地形插值直接基于地理格网，不从显示网格反算高程。
+
+## 地形定向回归
+
+在 MSVC x64 开发环境中指定 VersionMath 源码根目录为 `VM_ROOT`，指定独立输出目录的绝对路径为 `VM_OUT`，从单独的构建目录执行。复用现有 qmake 设置，无须 Qt 运行时、场景库或地形文件。
+
+```bat
+qmake "%VM_ROOT%\Src\GisMath\TerrainCheck.pro" -spec win32-msvc CONFIG+=release "VERSIONMATH_OUT=%VM_OUT%"
+nmake release
+"%VM_OUT%\TerrainCheck.exe"
+```
+
+[TerrainCheck.pro](TerrainCheck.pro) 编译[格网测试](TerrainGridCheck.cpp)及 Math 的三角网和简单环测试。三个结果均须为零失败，程序退出码为 0。覆盖负值和实测零、缺测和孤点、边界和不同分辨率、异常输入、最近命中、不同尺度及简单凹环。
+
 ## 源码如何组织
 
 | 文件 | 职责和调用关系 |

@@ -12,10 +12,21 @@
 | 姿态表示 | [`Quaternion.h`](../../Inc/Math/Quaternion.h)、[`YPRAngle.h`](../../Inc/Math/YPRAngle.h)、[`EulerAngle.h`](../../Inc/Math/EulerAngle.h) | [`Quaternion.cpp`](Src/Quaternion.cpp)、[`YPRAngle.cpp`](Src/YPRAngle.cpp) 和 [`EulerAngle.cpp`](Src/EulerAngle.cpp) 分别实现四元数运算、YPR 姿态角转换和欧拉角序列矩阵生成。`CYPRAngle` 将六种轴序及其别名映射到 `CEulerAngle`，共用同一套矩阵生成逻辑。SOFA 的轴旋转函数按左乘累积，因此 `RPY(roll,pitch,yaw)` 的矩阵等于 `E321(yaw,pitch,roll)`。 |
 | 插值 | [`Intpol.h`](../../Inc/Math/Intpol.h) | [`Intpol.cpp`](Src/Intpol.cpp) 中的 `Numerical::Intpol` 提供 Neville、Lagrange、Newton 和三次样条标量接口，以及多分量向量三次样条。`ItCubicSpline` 的两个重载共用节点检查与三对角分解。多维样本只分解一次，逐维复用工作区。 |
 | 数值积分 | [`DE.h`](../../Inc/Math/DE.h)、[`RK4.h`](../../Inc/Math/RK4.h)、[`RKF78.h`](../../Inc/Math/RKF78.h)、[`GJ4.h`](../../Inc/Math/GJ4.h) | [`DE.cpp`](Src/DE.cpp) 中的 `Numerical::CDE` 提供变步长多步积分和插值。[CRK4](Src/RK4.cpp) 提供四阶 Runge–Kutta 步进，[CRKF78](Src/RKF78.cpp) 提供高阶 Runge–Kutta–Fehlberg 步进，[CGJ4](Src/GJ4.cpp) 提供定步长 Gauss–Jackson 轨道积分。调用方提供微分方程回调、状态维数和辅助数据。 |
+| 离散量累加 | [CompensatedSum.h](../../Inc/Math/CompensatedSum.h) | `Math::CompensatedSum` 采用 Neumaier 补偿求和。`Add` 拒绝非有限值和溢出，失败时保留先前值。`Value` 返回校正总和。面积、分量和净值共用此实现，应用及可选 RK4 对照见 [Hydrology](../Hydrology/README.md)。 |
 | 平面点与多边形 | [`Transit.h`](../../Inc/Math/Transit.h) | [`Transit.cpp`](Src/Transit.cpp) 中的 `Math::CTransit::ContainsPoint` 使用顶点的 X、Y 分量，按射线与多边形边界交点数的奇偶判断点是否在内部。 |
 | 通用数学函数 | [`MathCommonAlgorithm.h`](../../Inc/Math/MathCommonAlgorithm.h) | [`MathCommonAlgorithm.cpp`](Src/MathCommonAlgorithm.cpp) 提供角度归一化、模运算、限制输入范围的反三角函数、线性代数辅助和勒让德函数等通用能力。头文件将其定位为内部辅助，`Math::zero_to_two_pi` 保留为角度归一化兼容入口。 |
 | 内存分配 | [`MemPool.h`](../../Inc/Math/MemPool.h)、[`tlsf.h`](Inc/tlsf.h) | [`MemPool.cpp`](Src/MemPool.cpp) 中的 `CMemPool` 以单例管理池化内存，并使用 [`tlsf.c`](Src/tlsf.c)。`CVector` 和 `CMatrix` 使用该池管理数据缓冲区。TLSF 头文件是实现支撑，日常调用优先使用向量和矩阵接口。 |
 | SOFA 天文基础 | [`Sofa/sofa.h`](../../Inc/Math/Sofa/sofa.h)、[`Sofa/sofam.h`](../../Inc/Math/Sofa/sofam.h) | SOFA 的 C API、常数和矩阵、时间、坐标、天文计算由 Math 统一编译。`Math.pro` 收集 [Src/Sofa](Src/Sofa) 中的 247 个库源文件，从 `sofa.h` 原型生成 Windows 导出表。其他模块通过 Math 库调用，不重复编译 SOFA。 |
+
+## 三角网与简单多边形
+
+以下两个公开头文件要求 C++17，仅依赖标准库。数学层不持有场景、地图或显示资源。调用方负责将数据转换到同一局部直角坐标系，保留双精度，确定长度单位及版本。
+
+- [TriangleMesh.h](../../Inc/Math/TriangleMesh.h) 提供 `Math::IntersectLineTriangle`、`Math::IntersectRayTriangle` 和 `Math::TriangleMeshIndex`。直线相交返回有符号参数，接受正值、零和负值，未命中时不写输出。射线和索引查询复用该判定，另按起点和最近距离筛选。射线为 `origin + t * direction`，调用前将 `nearest` 设为正无穷或已有上界。命中时更新为更小的参数 t，失败时保持原值。只有方向为单位向量时 t 才表示长度。`RayTriangleTolerance` 可指定行列式的相对或绝对阈值、边界容差和起点排除区间。
+- `TriangleMeshIndex::Build` 按三角形构造包围盒树，只保存索引结构。顶点须可用下标读取三个有限分量，索引为三个一组的零基 `uint32_t`。空输入或非法索引会使该树无可用面。`Intersect` 需传入构建时的同一组顶点和索引。即使数量相同，内容变化后也应重新建树。构建与查询不得并发修改同一份缓冲区。
+- [SimplePolygon.h](../../Inc/Math/SimplePolygon.h) 的 `Math::TriangulateSimplePolygon` 接受局部米制双精度单环，返回清理后的顶点和以这些顶点为准的三角索引。支持简单凹环、两种绕序、竖直面和可选闭合点。主平面投影后先处理重复和共线顶点，再检查退化、折返与自交，最后耳切。失败清空输出。内环及折叠曲面不在支持范围内。该接口不计算测地面积或土方量。
+
+[三角网检查](TriangleMeshCheck.cpp)和[多边形检查](SimplePolygonCheck.cpp)通过[地形定向回归入口](../GisMath/README.md#地形定向回归)一起运行。
 
 ## 常见调用路径
 

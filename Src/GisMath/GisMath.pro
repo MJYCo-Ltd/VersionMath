@@ -24,3 +24,5 @@ SOURCES += \
     Src/GisMath_Geographic.cpp \
     Src/GisMath_Transform.cpp \
     Src/geodesic.c
+
+HEADERS += ../../Inc/GisMath/TerrainGrid.h
