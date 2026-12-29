@@ -1,4 +1,5 @@
 #include <Hydrology/Volumes.h>
+#include <Hydrology/ProjectedVolumes.h>
 #ifdef HYDROLOGY_RK4_REFERENCE
 #include <Math/RK4.h>
 #endif
@@ -460,6 +461,338 @@ void CheckPortableFixture(const std::filesystem::path& path)
             change.covered->depositionM3, change.covered->erosionM3, change.covered->netM3);
     }
 }
+
+namespace P = Hydrology::Projected;
+constexpr double ProjectedFootM = 1200.0 / 3937.0;
+struct ProjectedCase
+{
+    std::vector<double> oldHeights{550, 550, 550, 550};
+    std::vector<double> newHeights{550, 550, 550, 550};
+    P::Domain domain{"test-project", "projected-boundary", 1, "confirmed-horizontal-areas", 1, "m2",
+        {2, 2, 1640416.66667, 10000000, 3, 3, "NAD83_UTM15N_Foot_US", "Foot_US"},
+        {{true, 4.5 * ProjectedFootM * ProjectedFootM, 4.5 * ProjectedFootM * ProjectedFootM}}};
+    P::Survey Survey(bool current) const
+    {
+        const auto& values = current ? newHeights : oldHeights;
+        return {{"test-project", "projected-bed", current ? 2u : 1u,
+                    "NAD83_UTM15N_Foot_US", "NAVD88", "Foot_US"},
+            {domain.layout, values.data(), values.size(), -9999}};
+    }
+    Hydrology::Levels Levels(std::vector<double> values) const
+    {
+        return {"test-project", "projected-water-levels", 1, "NAVD88", "Foot_US", std::move(values)};
+    }
+};
+void CheckProjectedVolumes()
+{
+    using Hydrology::Status;
+    const double q = 1200.0 / 3937.0, faceArea = 4.5 * q * q;
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double infinity = std::numeric_limits<double>::infinity();
+    const double maximum = std::numeric_limits<double>::max();
+    const auto rejectStorage = [](P::Survey survey, P::Domain domain, Hydrology::Levels levels,
+        Status status, const char* label)
+    {
+        const auto result = P::Storage(survey, domain, levels);
+        Check(result.status == status && result.points.empty() && !result.error.empty() &&
+            result.coverage.boundaryAreaM2 == 0 && result.coverage.validAreaM2 == 0, label);
+    };
+    const auto rejectChange = [](P::Survey previous, P::Survey current, P::Domain domain,
+        Status status, const char* label)
+    {
+        const auto result = P::Compare(previous, current, domain);
+        Check(result.status == status && !result.covered && result.indices.empty() &&
+            result.vertexChangeM.empty() && !result.error.empty() &&
+            result.coverage.boundaryAreaM2 == 0 && result.coverage.validAreaM2 == 0, label);
+    };
+    {
+        ProjectedCase c;
+        double bed = 0, below = 0, equal = 0, above = 0, step = 0;
+        const bool parsed = Number("550", bed) && Number("549", below) && Number("550", equal) &&
+            Number("552", above) && Number("3", step);
+        Check(parsed && bed == 550 && below == 549 && equal == 550 && above == 552 && step == 3,
+            "projected original Foot_US samples, levels and spacing parse correctly");
+        c.newHeights.assign(4, bed);
+        c.domain.layout.eastingStep = step; c.domain.layout.northingStep = step;
+        auto domain = c.domain;
+        auto levels = c.Levels({below, equal, above});
+        auto survey = c.Survey(true);
+        const auto result = P::Storage(survey, domain, levels);
+        Check(result.status == Status::Complete && result.points.size() == 3 &&
+            Near(result.coverage.boundaryAreaM2, 2 * faceArea) &&
+            Near(result.coverage.validAreaM2, 2 * faceArea) &&
+            Near(result.coverage.coverageFraction, 1), "projected 2x2 three-foot grid complete coverage");
+        if(result.points.size() == 3)
+        {
+            Check(Near(result.points[0].levelM, 549 * q) && Near(result.points[0].waterAreaM2, 0) &&
+                Near(result.points[0].volumeM3, 0) && Near(result.points[1].levelM, 550 * q) &&
+                Near(result.points[1].waterAreaM2, 0) && Near(result.points[1].volumeM3, 0) &&
+                Near(result.points[2].levelM, 552 * q) && Near(result.points[2].waterAreaM2, 2 * faceArea) &&
+                Near(result.points[2].volumeM3, 4 * faceArea * q),
+                "projected flat 550 ft bed at 549/550/552 ft has independent SI hand totals");
+            std::printf("projected NAD83_UTM15N_Foot_US NAVD88: metre_per_foot=%.17g area_m2=%.17g; storage(level_m,water_area_m2,volume_m3)=",
+                q, result.coverage.boundaryAreaM2);
+            for(const auto& point : result.points)
+                std::printf("(%.17g,%.17g,%.17g)", point.levelM, point.waterAreaM2, point.volumeM3);
+            std::printf("\n");
+        }
+        domain.cells[0].included = false; domain.layout.eastingOrigin = 0;
+        domain.boundaryVersion = 99; levels.values.clear(); levels.unit = "m";
+        survey.source.version = 99; survey.grid.layout.horizontalUnit = "m";
+        Check(result.current.projectId == "test-project" && result.current.sourceId == "projected-bed" &&
+            result.current.version == 2 && result.current.horizontalCrs == "NAD83_UTM15N_Foot_US" &&
+            result.current.verticalDatum == "NAVD88" && result.current.elevationUnit == "Foot_US" &&
+            result.layout.horizontalUnit == "Foot_US" && result.layout.columns == 2 && result.layout.rows == 2 &&
+            result.layout.eastingOrigin == 1640416.66667 && result.layout.northingOrigin == 10000000 &&
+            result.layout.eastingStep == 3 && result.layout.northingStep == 3 &&
+            result.metadata.currentLayout.horizontalCrs == "NAD83_UTM15N_Foot_US" &&
+            result.metadata.currentLayout.horizontalUnit == "Foot_US" && !result.metadata.previousLayout &&
+            result.metadata.domain.projectId == "test-project" &&
+            result.metadata.domain.boundaryId == "projected-boundary" &&
+            result.metadata.domain.boundaryVersion == 1 &&
+            result.metadata.domain.areaSourceId == "confirmed-horizontal-areas" &&
+            result.metadata.domain.areaVersion == 1 && result.metadata.domain.areaUnit == "m2" &&
+            result.metadata.domain.cells[0].included &&
+            Near(result.metadata.domain.cells[0].southWestM2, faceArea) &&
+            result.metadata.domain.layout.eastingOrigin == 1640416.66667 &&
+            result.metadata.currentNoData == std::optional<double>{-9999} &&
+            result.metadata.waterLevels && result.metadata.waterLevels->projectId == "test-project" &&
+            result.metadata.waterLevels->sourceId == "projected-water-levels" &&
+            result.metadata.waterLevels->version == 1 && result.metadata.waterLevels->verticalDatum == "NAVD88" &&
+            result.metadata.waterLevels->unit == "Foot_US" &&
+            result.metadata.waterLevels->values == std::vector<double>{549, 550, 552} &&
+            result.metadata.elevationUnit == "m" && result.metadata.areaUnit == "m2" &&
+            result.metadata.volumeUnit == "m3" && result.metadata.metresPerFootUS == q &&
+            result.metadata.integrationRule == "linear_NW_SE_horizontal_area_positive_part_v1" &&
+            result.metadata.coveredAreaOnly,
+            "projected result owns original identities, units, layouts, NoData, levels and domain versions");
+    }
+    {
+        ProjectedCase c;
+        c.newHeights.assign(4, 552);
+        const auto rise = P::Compare(c.Survey(false), c.Survey(true), c.domain);
+        c.newHeights.assign(4, 548);
+        const auto drop = P::Compare(c.Survey(false), c.Survey(true), c.domain);
+        Check(rise.status == Status::Complete && rise.covered && drop.status == Status::Complete && drop.covered,
+            "projected uniform raising and lowering complete");
+        if(rise.covered && drop.covered)
+        {
+            Check(Near(rise.covered->depositionM3, 4 * faceArea * q) && Near(rise.covered->erosionM3, 0) &&
+                Near(rise.covered->netM3, 4 * faceArea * q) && Near(drop.covered->depositionM3, 0) &&
+                Near(drop.covered->erosionM3, 4 * faceArea * q) &&
+                Near(drop.covered->netM3, -4 * faceArea * q), "projected two-foot rise/drop SI volumes");
+            std::printf("projected change: rise(deposition_m3,erosion_m3,net_m3)=(%.17g,%.17g,%.17g); drop=(%.17g,%.17g,%.17g)\n",
+                rise.covered->depositionM3, rise.covered->erosionM3, rise.covered->netM3,
+                drop.covered->depositionM3, drop.covered->erosionM3, drop.covered->netM3);
+        }
+        Check(rise.indices == std::vector<std::uint32_t>{0, 2, 3, 0, 3, 1} &&
+            rise.vertexChangeM.size() == 4 &&
+            std::all_of(rise.vertexChangeM.begin(), rise.vertexChangeM.end(),
+                [&](double value) { return Near(value, 2 * q); }) &&
+            rise.previous.version == 1 && rise.current.version == 2 &&
+            rise.metadata.previousLayout && rise.metadata.previousLayout->horizontalUnit == "Foot_US" &&
+            rise.metadata.previousLayout->northingOrigin == 10000000 &&
+            rise.metadata.currentLayout.eastingStep == 3 &&
+            rise.metadata.previousNoData == std::optional<double>{-9999},
+            "projected north-first common topology, metre differences and two-period provenance");
+        c.newHeights.assign(4, 552); c.newHeights[1] = -9999; // Only NE is missing.
+        const auto partial = P::Storage(c.Survey(true), c.domain, c.Levels({552}));
+        const auto common = P::Compare(c.Survey(false), c.Survey(true), c.domain);
+        Check(partial.status == Status::Partial && partial.points.size() == 1 &&
+            Near(partial.coverage.validAreaM2, faceArea) && Near(partial.coverage.missingAreaM2, faceArea) &&
+            Near(partial.coverage.coverageFraction, 0.5) &&
+            Near(partial.points[0].volumeM3, 0), "projected NE-only NoData leaves exactly the SW face");
+        const auto wet = P::Storage(c.Survey(true), c.domain, c.Levels({554}));
+        Check(wet.points.size() == 1 && Near(wet.points[0].waterAreaM2, faceArea) &&
+            Near(wet.points[0].volumeM3, 2 * faceArea * q) &&
+            common.status == Status::Partial && common.covered &&
+            Near(common.covered->depositionM3, 2 * faceArea * q) &&
+            common.indices == std::vector<std::uint32_t>{0, 2, 3} &&
+            common.vertexChangeM.size() == 4 && std::isnan(common.vertexChangeM[1]),
+            "projected missing NE is excluded before conversion from storage and change");
+        if(wet.points.size() == 1 && common.covered)
+            std::printf("projected NE missing: valid_m2=%.17g missing_m2=%.17g fraction=%.17g storage_m3=%.17g deposition_m3=%.17g\n",
+                wet.coverage.validAreaM2, wet.coverage.missingAreaM2, wet.coverage.coverageFraction,
+                wet.points[0].volumeM3, common.covered->depositionM3);
+        c.domain.cells[0] = {true, 2, 7}; c.newHeights.assign(4, 552);
+        const auto independent = P::Storage(c.Survey(true), c.domain, c.Levels({554}));
+        const auto independentChange = P::Compare(c.Survey(false), c.Survey(true), c.domain);
+        Check(independent.points.size() == 1 && Near(independent.coverage.boundaryAreaM2, 9) &&
+            Near(independent.points[0].waterAreaM2, 9) && Near(independent.points[0].volumeM3, 18 * q) &&
+            independentChange.covered && Near(independentChange.covered->depositionM3, 18 * q),
+            "projected independent 2/7 m2 face areas are used without deriving area from spacing");
+    }
+    {
+        ProjectedCase c;
+        c.oldHeights.assign(4, -3);
+        for(double marker : std::array<double, 3>{0, -1, nan})
+        {
+            c.newHeights.assign(4, -2); c.newHeights[1] = marker;
+            auto survey = c.Survey(true); survey.grid.noData = marker;
+            const auto storage = P::Storage(survey, c.domain, c.Levels({-1}));
+            const auto change = P::Compare(c.Survey(false), survey, c.domain);
+            Check(storage.status == Status::Partial && storage.points.size() == 1 &&
+                Near(storage.coverage.coverageFraction, 0.5) &&
+                Near(storage.points[0].volumeM3, faceArea * q) &&
+                GisMath::TerrainGrid::IsMissing(marker, storage.metadata.currentNoData) &&
+                change.status == Status::Partial && change.covered &&
+                Near(change.covered->depositionM3, faceArea * q) &&
+                GisMath::TerrainGrid::IsMissing(marker, change.metadata.currentNoData),
+                "projected explicit zero/negative/NaN NoData is matched in original Foot_US values");
+        }
+        for(double bed : std::array<double, 2>{0, -1})
+        {
+            c.newHeights.assign(4, bed);
+            const auto result = P::Storage(c.Survey(true), c.domain, c.Levels({bed + 1}));
+            Check(result.status == Status::Complete && result.points.size() == 1 &&
+                Near(result.points[0].volumeM3, 2 * faceArea * q),
+                "projected undeclared real zero and negative elevations remain valid");
+        }
+        const double sentinel = -double(std::numeric_limits<float>::max());
+        c.newHeights.assign(4, sentinel);
+        auto survey = c.Survey(true);
+        const auto real = P::Storage(survey, c.domain, c.Levels({0}));
+        Check(real.status == Status::Complete && real.points.size() == 1 &&
+            Near(real.points[0].volumeM3, 2 * faceArea * (-sentinel * q)),
+            "projected undeclared -FLT_MAX is a finite elevation, never implicit NoData");
+        survey.grid.noData = sentinel;
+        const auto missing = P::Storage(survey, c.domain, c.Levels({0}));
+        Check(missing.status == Status::NoCoverage && missing.points.empty(),
+            "projected explicitly declared -FLT_MAX has no storage measurement");
+        c.oldHeights.assign(4, 0); c.newHeights = {-2, -9999, 1, 2};
+        const auto slope = P::Compare(c.Survey(false), c.Survey(true), c.domain);
+        Check(slope.status == Status::Partial && slope.covered &&
+            Near(slope.covered->depositionM3, faceArea * q * 5 / 9) &&
+            Near(slope.covered->erosionM3, faceArea * q * 2 / 9) &&
+            Near(slope.covered->netM3, faceArea * q / 3),
+            "projected mixed-sign SW face shares the analytic positive-part algorithm");
+        c.oldHeights = {0, -9999, 0, 0}; c.newHeights = {0, 0, -9999, 0};
+        const auto intersection = P::Compare(c.Survey(false), c.Survey(true), c.domain);
+        Check(intersection.status == Status::NoCoverage && !intersection.covered &&
+            intersection.vertexChangeM.empty() && intersection.indices.empty() &&
+            Near(intersection.coverage.missingAreaM2, 2 * faceArea),
+            "projected two-period coverage is intersection with no fabricated amount");
+        c.domain.cells[0].included = false;
+        const auto empty = P::Storage(c.Survey(true), c.domain, c.Levels({0}));
+        const auto emptyChange = P::Compare(c.Survey(false), c.Survey(true), c.domain);
+        Check(empty.status == Status::EmptyBoundary && empty.points.empty() &&
+            emptyChange.status == Status::EmptyBoundary && !emptyChange.covered &&
+            emptyChange.indices.empty() && emptyChange.vertexChangeM.empty(),
+            "projected empty boundary has no storage or change measurement");
+    }
+    {
+        ProjectedCase c;
+        auto survey = c.Survey(true);
+        survey.grid.layout.eastingOrigin += 1;
+        rejectStorage(survey, c.domain, c.Levels({552}), Status::Incompatible, "projected easting shift rejected");
+        rejectChange(c.Survey(false), survey, c.domain, Status::Incompatible, "projected two-period shift rejected");
+        survey = c.Survey(true); survey.grid.layout.northingOrigin += 1;
+        rejectStorage(survey, c.domain, c.Levels({552}), Status::Incompatible, "projected northing shift rejected");
+        survey = c.Survey(true); survey.grid.layout.northingStep = 4;
+        rejectStorage(survey, c.domain, c.Levels({552}), Status::Incompatible, "projected resolution mismatch rejected");
+        survey = c.Survey(true); survey.source.horizontalCrs = "NAD83_UTM16N_Foot_US";
+        rejectStorage(survey, c.domain, c.Levels({552}), Status::Incompatible, "projected other UTM zone rejected");
+        survey = c.Survey(true); survey.grid.layout.horizontalCrs = "EPSG:4326";
+        rejectStorage(survey, c.domain, c.Levels({552}), Status::Incompatible, "projected grid/source CRS mismatch rejected");
+        auto domain = c.domain; domain.layout.horizontalCrs = "EPSG:3857";
+        rejectStorage(c.Survey(true), domain, c.Levels({552}), Status::Incompatible, "projected domain CRS mismatch rejected");
+        for(const char* unit : {"", "m", "ft"})
+        {
+            survey = c.Survey(true); survey.grid.layout.horizontalUnit = unit;
+            rejectStorage(survey, c.domain, c.Levels({552}), Status::Incompatible, "projected explicit horizontal Foot_US required");
+            domain = c.domain; domain.layout.horizontalUnit = unit;
+            rejectStorage(c.Survey(true), domain, c.Levels({552}), Status::Incompatible, "projected domain horizontal units checked");
+            survey = c.Survey(true); survey.source.elevationUnit = unit;
+            rejectStorage(survey, c.domain, c.Levels({552}), Status::Incompatible, "projected explicit elevation Foot_US required");
+            auto levels = c.Levels({552}); levels.unit = unit;
+            rejectStorage(c.Survey(true), c.domain, levels, Status::Incompatible, "projected explicit water-level Foot_US required");
+        }
+        survey = c.Survey(true); survey.source.verticalDatum = "NGVD29";
+        rejectStorage(survey, c.domain, c.Levels({552}), Status::Incompatible, "projected non-NAVD88 elevations rejected");
+        auto levels = c.Levels({552}); levels.verticalDatum = "WGS84_ELLIPSOID_METRE";
+        rejectStorage(c.Survey(true), c.domain, levels, Status::Incompatible, "projected water-level datum mismatch rejected");
+        levels = c.Levels({552}); levels.projectId = "another-project";
+        rejectStorage(c.Survey(true), c.domain, levels, Status::Incompatible, "projected water-level project mismatch rejected");
+        levels = c.Levels({552}); levels.version = 0;
+        rejectStorage(c.Survey(true), c.domain, levels, Status::InvalidInput, "projected water-level positive version required");
+        rejectStorage(c.Survey(true), c.domain, c.Levels({}), Status::InvalidInput, "projected empty levels rejected");
+        domain = c.domain; domain.areaUnit = "Foot_US2";
+        rejectStorage(c.Survey(true), domain, c.Levels({552}), Status::Incompatible, "projected square-foot area is not m2");
+        domain = c.domain; domain.areaVersion = 0;
+        rejectStorage(c.Survey(true), domain, c.Levels({552}), Status::InvalidInput, "projected area provenance version required");
+        survey = c.Survey(true); survey.source.projectId = "another-project";
+        rejectStorage(survey, c.domain, c.Levels({552}), Status::Incompatible, "projected survey project mismatch rejected");
+        survey = c.Survey(true); survey.source.sourceId.clear();
+        rejectStorage(survey, c.domain, c.Levels({552}), Status::InvalidInput, "projected source identity required");
+        survey = c.Survey(true); survey.grid.elevations = nullptr;
+        rejectStorage(survey, c.domain, c.Levels({552}), Status::InvalidInput, "projected null samples rejected");
+        survey = c.Survey(true); survey.grid.elevationCount = 3;
+        rejectStorage(survey, c.domain, c.Levels({552}), Status::InvalidInput, "projected sample count mismatch rejected");
+        survey = c.Survey(true); survey.grid.elevationCount = std::numeric_limits<std::size_t>::max();
+        rejectStorage(survey, c.domain, c.Levels({552}), Status::InvalidInput, "projected excessive sample count rejected before reading");
+        survey = c.Survey(true); survey.grid.layout.columns = std::numeric_limits<std::uint32_t>::max();
+        rejectStorage(survey, c.domain, c.Levels({552}), Status::InvalidInput, "projected dimensions/index overflow rejected");
+        survey = c.Survey(true); survey.grid.layout.rows = 1;
+        rejectStorage(survey, c.domain, c.Levels({552}), Status::InvalidInput, "projected degenerate dimensions rejected");
+        survey = c.Survey(true); survey.grid.layout.eastingStep = 0;
+        rejectStorage(survey, c.domain, c.Levels({552}), Status::InvalidInput, "projected zero horizontal step rejected");
+        survey = c.Survey(true); survey.grid.layout.northingStep = -3;
+        rejectStorage(survey, c.domain, c.Levels({552}), Status::InvalidInput, "projected negative horizontal step rejected");
+        survey = c.Survey(true); survey.grid.layout.eastingOrigin = maximum; survey.grid.layout.eastingStep = maximum;
+        rejectStorage(survey, c.domain, c.Levels({552}), Status::InvalidInput, "projected endpoint overflow rejected");
+        domain = c.domain; domain.layout.northingOrigin = nan;
+        rejectStorage(c.Survey(true), domain, c.Levels({552}), Status::InvalidInput, "projected invalid domain geometry rejected");
+        domain = c.domain; domain.cells.clear();
+        rejectStorage(c.Survey(true), domain, c.Levels({552}), Status::InvalidInput, "projected domain mask count checked");
+        for(double area : std::array<double, 4>{0, -1, nan, infinity})
+        {
+            domain = c.domain; domain.cells[0].southWestM2 = area;
+            rejectStorage(c.Survey(true), domain, c.Levels({552}), Status::InvalidInput, "projected invalid included face area rejected");
+        }
+        for(double bad : std::array<double, 3>{nan, infinity, -infinity})
+        {
+            c.newHeights.assign(4, 550); c.newHeights[2] = bad;
+            rejectStorage(c.Survey(true), c.domain, c.Levels({552}), Status::InvalidInput, "projected undeclared nonfinite elevation rejected");
+            rejectChange(c.Survey(false), c.Survey(true), c.domain, Status::InvalidInput, "projected invalid change has no amount or mesh");
+            rejectStorage(c.Survey(false), c.domain, c.Levels({bad}), Status::InvalidInput, "projected nonfinite water level rejected");
+        }
+        c.newHeights.assign(4, 550);
+        survey = c.Survey(true); survey.grid.noData = infinity;
+        rejectStorage(survey, c.domain, c.Levels({552}), Status::InvalidInput, "projected infinite NoData marker rejected");
+        auto previous = c.Survey(false), current = c.Survey(true);
+        current.source.version = previous.source.version;
+        rejectChange(previous, current, c.domain, Status::StaleSource, "projected same-source equal versions rejected");
+        current.source.version = 0;
+        rejectChange(previous, current, c.domain, Status::InvalidInput, "projected zero source version rejected");
+        previous.source.version = 3; current = c.Survey(true);
+        rejectChange(previous, current, c.domain, Status::StaleSource, "projected decreasing source version rejected");
+        current.source.sourceId = "independent-survey"; current.source.version = 1;
+        const auto independent = P::Compare(previous, current, c.domain);
+        Check(independent.status == Status::Complete && independent.covered &&
+            independent.previous.sourceId == "projected-bed" && independent.previous.version == 3 &&
+            independent.current.sourceId == "independent-survey" && independent.current.version == 1,
+            "projected independent sources retain caller ordering and both original versions");
+        domain = c.domain; domain.cells[0] = {true, maximum, maximum};
+        rejectStorage(c.Survey(true), domain, c.Levels({552}), Status::NumericError, "projected coverage overflow clears storage outputs");
+        rejectChange(c.Survey(false), c.Survey(true), domain, Status::NumericError, "projected coverage overflow clears change outputs");
+        domain = c.domain; domain.cells[0] = {true, 1, 1};
+        c.oldHeights.assign(4, -maximum); c.newHeights.assign(4, maximum);
+        rejectStorage(c.Survey(false), domain, c.Levels({maximum}), Status::NumericError, "projected SI volume overflow has no storage points");
+        rejectChange(c.Survey(false), c.Survey(true), domain, Status::NumericError, "projected SI change overflow has no amount or mesh");
+        domain.cells[0] = {true, 0.25, 0.25};
+        const auto scaled = P::Compare(c.Survey(false), c.Survey(true), domain);
+        Check(scaled.status == Status::Complete && scaled.covered &&
+            Near(scaled.covered->depositionM3, maximum * q),
+            "projected elevations convert before a raw Foot_US subtraction could overflow");
+        Case geographic;
+        auto original = geographic.Survey(true);
+        original.source.horizontalCrs = "NAD83_UTM15N_Foot_US";
+        original.source.verticalDatum = "NAVD88"; original.source.elevationUnit = "m";
+        const auto rejected = Hydrology::Storage(original, geographic.domain, geographic.Levels({0}));
+        Check(rejected.status == Status::Incompatible && rejected.points.empty(),
+            "original geographic Storage still rejects NAD83 UTM/NAVD88/metre source");
+    }
+}
 }
 int main(int argc, char** argv)
 {
@@ -473,6 +806,7 @@ int main(int argc, char** argv)
     CheckChangesAndCoverage();
     CheckValidation();
     CheckNumerics();
+    CheckProjectedVolumes();
 #ifdef HYDROLOGY_RK4_REFERENCE
     CheckRK4Reference();
 #endif

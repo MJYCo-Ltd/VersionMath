@@ -12,6 +12,40 @@
 
 namespace GisMath
 {
+// Coordinate-free topology for validated north-row-first vertex grids.
+// Callers validate dimensions, sample storage and finite/nonmissing values.
+namespace TerrainGridTopology
+{
+using Triangle = std::array<std::uint32_t, 3>;
+
+inline bool IsMissing(double value, const std::optional<double>& marker)
+{
+    return marker && (value == *marker || (std::isnan(value) && std::isnan(*marker)));
+}
+inline bool IsPresent(const Triangle& triangle, const double* elevations,
+    const std::optional<double>& marker)
+{
+    return std::all_of(triangle.begin(), triangle.end(),
+        [&](std::uint32_t index) { return !IsMissing(elevations[index], marker); });
+}
+inline std::array<Triangle, 2> CellTriangles(std::uint32_t northWest, std::uint32_t columns)
+{
+    const auto northEast = northWest + 1, southWest = northWest + columns, southEast = southWest + 1;
+    return {Triangle{northWest, southWest, southEast}, Triangle{northWest, southEast, northEast}};
+}
+template<class Visitor>
+void ForEachTriangle(std::uint32_t columns, std::uint32_t rows, Visitor&& visitor)
+{
+    for(std::uint32_t row = 0; row + 1 < rows; ++row)
+        for(std::uint32_t col = 0; col + 1 < columns; ++col)
+        {
+            const auto faces = CellTriangles(row * columns + col, columns);
+            for(unsigned half = 0; half < 2; ++half)
+                visitor(col, row, half, faces[half]);
+        }
+}
+}
+
 // Non-owning, north-row-first geographic samples. Coordinates and increments
 // are longitude/latitude DEGREES; elevations use the caller's consistent unit.
 // This API does not infer or transform a CRS or a vertical datum. The backing
@@ -54,7 +88,7 @@ public:
 
     static bool IsMissing(double value, const std::optional<double>& marker)
     {
-        return marker && (value == *marker || (std::isnan(value) && std::isnan(*marker)));
+        return TerrainGridTopology::IsMissing(value, marker);
     }
 
     // Indices are CCW viewed from above in longitude-east/latitude-north axes.
@@ -78,13 +112,12 @@ public:
     bool ForEachTriangle(Visitor&& visitor) const
     {
         if(!IsValid()) return false;
-        for(std::uint32_t row = 0; row + 1 < m_view.rows; ++row)
-            for(std::uint32_t col = 0; col + 1 < m_view.columns; ++col)
+        TerrainGridTopology::ForEachTriangle(m_view.columns, m_view.rows,
+            [&](std::uint32_t col, std::uint32_t row, unsigned half,
+                const TerrainGridTopology::Triangle& triangle)
             {
-                const auto faces = CellTriangles(row * m_view.columns + col, m_view.columns);
-                for(unsigned half = 0; half < 2; ++half)
-                    visitor(col, row, half, faces[half], ValidTriangle(faces[half]));
-            }
+                visitor(col, row, half, triangle, ValidTriangle(triangle));
+            });
         return true;
     }
 
@@ -133,7 +166,8 @@ public:
                 if(r < 0 || c < 0 || r + 1 >= m_view.rows || c + 1 >= m_view.columns) continue;
                 const double u = x - double(c), v = y - double(r);
                 if(u < 0 || u > 1 || v < 0 || v > 1) continue;
-                const auto triangles = CellTriangles(std::uint32_t(r) * m_view.columns + std::uint32_t(c), m_view.columns);
+                const auto triangles = TerrainGridTopology::CellTriangles(
+                    std::uint32_t(r) * m_view.columns + std::uint32_t(c), m_view.columns);
                 for(int half = 0; half < 2; ++half)
                 {
                     const double diagonalTolerance = toleranceX + toleranceY;
@@ -162,16 +196,10 @@ public:
     { return Sample(longitudeDegrees, latitudeDegrees).height; }
 
 private:
-    using CellTriangle = std::array<std::uint32_t, 3>;
-    static std::array<CellTriangle, 2> CellTriangles(std::uint32_t northWest, std::uint32_t columns)
-    {
-        const auto northEast = northWest + 1, southWest = northWest + columns, southEast = southWest + 1;
-        return {CellTriangle{northWest, southWest, southEast}, CellTriangle{northWest, southEast, northEast}};
-    }
+    using CellTriangle = TerrainGridTopology::Triangle;
     bool ValidTriangle(const CellTriangle& triangle) const
     {
-        return std::all_of(triangle.begin(), triangle.end(),
-            [&](std::uint32_t index) { return !IsMissing(m_view.elevations[index], m_view.noData); });
+        return TerrainGridTopology::IsPresent(triangle, m_view.elevations, m_view.noData);
     }
     static bool ValidCoordinate(double lon, double lat)
     {

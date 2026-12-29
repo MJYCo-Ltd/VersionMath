@@ -2,13 +2,53 @@
 
 [公开接口](../../Inc/Hydrology/Volumes.h)是独立的 C++17 头文件。接入方准备已核准的样本、统一的量测基准、水平面积和计算范围，再调用 `Hydrology::Storage` 或 `Hydrology::Compare`。模块复用 [GisMath 的格网](../GisMath/README.md#规则经纬度高程格网)和 [Math 的补偿求和](../../Inc/Math/CompensatedSum.h)，不依赖界面、地图或 GIS 运行时。完整用例见 [VolumesCheck.cpp](VolumesCheck.cpp)。
 
-## 输入及可复算条件
+## 经纬度入口与通用计量规则
 
-- `Survey` 是来源和只读格网视图。调用完成前保持样本存活且不变。要求非空工程、来源和正版本。当前仅接受 `EPSG:4326` 经纬度、`WGS84_ELLIPSOID_METRE` 椭球高和单位 `m`。水位 `Levels` 必须同工程、同高程基准、同单位，另带来源和正版本。水尺读数、正常高、地方基准和投影坐标须在外部可靠地转换并核准，声明字符串不能代替转换。
+- `Survey` 是来源和只读格网视图。调用完成前保持样本存活且不变。要求非空工程、来源和正版本。原地理入口仅接受 `EPSG:4326` 经纬度、`WGS84_ELLIPSOID_METRE` 椭球高和单位 `m`。水位 `Levels` 必须同工程、同高程基准、同单位，另带来源和正版本。未经核准的水尺读数、正常高、地方基准和投影坐标不能直接交给地理入口。下文另列受支持的 NAD83 投影入口。
 - 样本中心为**顶点**，按北行到南行、行内自西向东排列。域覆盖首末样本中心之间的区域。用西南样本中心和东西、南北正步长描述网格。两期必须与唯一的 `Domain.layout` 在形状、原点和分辨率上精确一致，不容差对齐、不重采样。同源要求新版本严格递增。异源时调用方确认测期并指定先后。
 - `Domain` 指定工程、边界和水平面积各自的来源标识及版本。按北行优先传入 `(columns-1) × (rows-1)` 个 `Cell`。边界掩膜按整个单元纳入或排除，不裁剪边界穿过的部分单元。每个纳入单元必须显式提供两个三角形的正、有限**水平面积**，单位 `m2`。西南面为西北、西南、东南，东北面为西北、东南、东北。排除单元面积可填 0。经纬度步长仅用于标识格网。不要用度数相乘、坡面面积或显示网格估算面积。接口校验数值和标识，无法认证面积测量或边界授权。
 - 显式 NoData 可为有限数或 NaN，任一个顶点缺测就排除该面。两期取共同有效面。0 和负高程在未被声明为缺测时有效。单点能查到高度不代表可贡献面积。
 - 结果保存 `current` 和适用的 `previous`、格网、完整边界掩膜及面积、各版本、缺测标记、水位、单位和规则名。原始测量文件及基准转换记录由调用方按版本留存，方可复算。
+
+## NAD83 UTM 15N 工程网格
+
+[ProjectedVolumes.h](../../Inc/Hydrology/ProjectedVolumes.h) 的 `Hydrology::Projected::Storage` 和 `Compare` 接受已经配准的投影网格。旧地理入口仍拒绝投影数据。两个入口共享三角面索引、缺测判定、掩膜和覆盖面积准备、正值积分与冲淤累加。投影入口独立保留源布局和单位，不改变旧结果类型。VMap 的地理图层不直接接收这个布局。
+
+| 输入 | 当前唯一支持的投影约定 |
+| --- | --- |
+| 平面 | 来源和布局标识均为 `NAD83_UTM15N_Foot_US`。这是本模块约定的 NAD83 UTM 15N，中央经线 −93°，比例 0.9996，假东 1,640,416.66667 美国测量英尺，假北 0。布局另填 `horizontalUnit = "Foot_US"`。不可用米制 EPSG:26915 替代 |
+| 布局 | 西南样本中心的东坐标、北坐标及两个正步长，均为美国测量英尺。北行在前，列自西向东。各期与域精确对齐，不支持旋转、重采样或窗口自动裁剪 |
+| 垂直 | 地形和水位均为 `NAVD88`、`Foot_US`。先按源数值判别 NoData，再按 [美国测量英尺定义](https://www.nist.gov/pml/us-surveyfoot) 乘 1200/3937 换算成米，仍是 NAVD88。没有转换成椭球高 |
+| 积分面积 | 由外部提供、经确认的水平面积 `m2`，每单元分别传入两面面积。坐标步长不决定积分权重。若源面积为平方美国测量英尺，接入前须按换算系数的平方换算并核准面积口径 |
+
+接入方要核实真实 CRS、基准、单位、原始掩膜和水平面积来源。接口只校验声明、有限值和布局一致性，不校验坐标所在分区，不猜测未声明的有限缺测码。缺少声明或基准不符时禁止改标签重试。模块不执行投影、基准或地球重力模型转换。水位及库容曲线输出为米、平方米、立方米，`metadata.waterLevels` 仍保存原水位及单位。两期结果保留两套布局、缺测标记和来源版本。部分覆盖只可使用有效面小计。
+
+```cpp
+#include <Hydrology/ProjectedVolumes.h>
+namespace P = Hydrology::Projected;
+void Example()
+{
+    const double bed[] = {550, 550, 550, 550};
+    P::Layout layout{2, 2, 1800000, 13000000, 3, 3, "NAD83_UTM15N_Foot_US", "Foot_US"};
+    P::Survey survey{{"demo", "bed", 1, layout.horizontalCrs, "NAVD88", "Foot_US"},
+                     {layout, bed, 4, -9999.0}};
+    // 人工平面样本，每个三角形的已知面积为 4.5 平方美国测量英尺。
+    constexpr double a = 4.5 * P::FootUSInMetres * P::FootUSInMetres;
+    P::Domain domain{"demo", "boundary", 1, "manual-area", 1, "m2", layout, {{true, a, a}}};
+    Hydrology::Levels levels{"demo", "stage", 1, "NAVD88", "Foot_US", {549, 550, 552}};
+    const auto result = P::Storage(survey, domain, levels);
+    // 仅 Complete、Partial 提供数值。此样本 Complete，第三点约 0.509706297 m³。
+    const double raised[] = {552, 552, 552, 552};
+    auto next = survey;
+    next.source.version = 2;
+    next.grid.elevations = raised;
+    const auto change = P::Compare(survey, next, domain);
+    // 此样本 Complete，淤积 0.509706297 m³，冲刷 0。
+}
+```
+
+`VolumesCheck` 和可选 RK4 构建均覆盖这组手算网格、独立水平面积、缺测、错位、单位及基准误用。RK4 参考只针对原有合成样本。投影样本未使用整湖数据，不证明实际测量精度。
+
 
 ## 规则与状态
 
