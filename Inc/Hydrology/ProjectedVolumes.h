@@ -1,6 +1,7 @@
 #ifndef HYDROLOGY_PROJECTED_VOLUMES_H
 #define HYDROLOGY_PROJECTED_VOLUMES_H
 
+#include <array>
 #include <Hydrology/Volumes.h>
 
 namespace Hydrology
@@ -9,6 +10,8 @@ namespace Hydrology
 namespace Projected
 {
 inline constexpr double FootUSInMetres = 1200.0 / 3937.0;
+inline constexpr char HorizontalCrs[] = "NAD83_UTM15N_Foot_US";
+inline constexpr char HorizontalUnit[] = "Foot_US";
 
 // NAD83_UTM15N_Foot_US means NAD83 UTM zone 15N with false easting
 // 1640416.66667 US survey feet. All coordinates are already in that CRS.
@@ -150,10 +153,10 @@ inline Status Validate(const Survey& survey, const Domain& domain, const Grid& g
     if(!Hydrology::Detail::ValidSourceIdentity(survey.source) ||
        !Hydrology::Detail::ValidDomainIdentity(domain))
     { error = "Explicit project/source/boundary/area identities and positive versions are required"; return Status::InvalidInput; }
-    if(survey.source.horizontalCrs != "NAD83_UTM15N_Foot_US" ||
+    if(survey.source.horizontalCrs != HorizontalCrs ||
        survey.grid.layout.horizontalCrs != survey.source.horizontalCrs ||
        domain.layout.horizontalCrs != survey.source.horizontalCrs ||
-       survey.grid.layout.horizontalUnit != "Foot_US" || domain.layout.horizontalUnit != "Foot_US" ||
+       survey.grid.layout.horizontalUnit != HorizontalUnit || domain.layout.horizontalUnit != HorizontalUnit ||
        survey.source.verticalDatum != "NAVD88" || survey.source.elevationUnit != "Foot_US" ||
        domain.areaUnit != "m2")
     { error = "Only NAD83_UTM15N_Foot_US, explicit horizontal Foot_US, NAVD88, elevation Foot_US and confirmed horizontal m2 areas are supported"; return Status::Incompatible; }
@@ -172,6 +175,29 @@ inline void Fail(ChangeResult& result, Status status, const std::string& error)
     result.status = status; result.error = error; result.coverage = {};
     result.covered.reset(); result.vertexChangeM.clear(); result.indices.clear();
 }
+}
+
+// GDAL corner transform in declared horizontal units, rows north to south.
+// A rotated or sheared grid cannot be represented by Layout. Do not discard
+// either off-axis coefficient or infer horizontal areas from these steps.
+inline std::optional<Layout> FromNorthUpGeoTransform(std::uint32_t columns, std::uint32_t rows,
+    const std::array<double, 6>& gt, const std::string& horizontalCrs,
+    const std::string& horizontalUnit)
+{
+    if(horizontalCrs != HorizontalCrs || horizontalUnit != HorizontalUnit ||
+       gt[2] != 0.0 || gt[4] != 0.0 || !(gt[1] > 0.0) || !(gt[5] < 0.0))
+        return std::nullopt;
+    const double south = gt[3] + static_cast<double>(rows) * gt[5];
+    Layout layout{columns, rows, gt[0] + 0.5 * gt[1],
+        gt[3] + (static_cast<double>(rows) - 0.5) * gt[5],
+        gt[1], -gt[5], horizontalCrs, horizontalUnit};
+    if(!std::isfinite(south) || !(layout.eastingOrigin > gt[0]) ||
+       !(layout.northingOrigin > south) ||
+       !(layout.eastingOrigin + gt[1] > layout.eastingOrigin) ||
+       !(layout.northingOrigin - gt[5] > layout.northingOrigin) ||
+       !Detail::ValidLayout(layout))
+        return std::nullopt;
+    return layout;
 }
 
 // No reprojection, vertical datum conversion, resampling or automatic area.

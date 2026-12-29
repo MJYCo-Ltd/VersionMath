@@ -490,6 +490,54 @@ void CheckProjectedVolumes()
     const double nan = std::numeric_limits<double>::quiet_NaN();
     const double infinity = std::numeric_limits<double>::infinity();
     const double maximum = std::numeric_limits<double>::max();
+    const auto fromGt = [](std::uint32_t columns, std::uint32_t rows, const std::array<double, 6>& gt,
+        const std::string& crs = "NAD83_UTM15N_Foot_US", const std::string& unit = "Foot_US")
+    {
+        return P::FromNorthUpGeoTransform(columns, rows, gt, crs, unit);
+    };
+    {
+        const auto layout = fromGt(5, 3, {{100, 2, 0, 200, 0, -3}});
+        const auto other = fromGt(2, 4, {{-10, 4, 0, 30, 0, -8}});
+        Check(layout && layout->columns == 5 && layout->rows == 3 &&
+            Near(layout->eastingOrigin, 101) && Near(layout->northingOrigin, 192.5) &&
+            layout->eastingStep == 2 && layout->northingStep == 3 &&
+            other && Near(other->eastingOrigin, -8) && Near(other->northingOrigin, 2),
+            "north-up GDAL transforms map different dimensions to southwest sample centres");
+        Check(!fromGt(2, 2, {{0, 10 / q, 3 / q, 0, 4 / q, -8 / q}}) &&
+            !fromGt(2, 2, {{0, 10, 1e-300, 0, 0, -8}}) &&
+            !fromGt(2, 2, {{0, 10, 0, 0, 1e-300, -8}}),
+            "GDAL transform rejects rotation and either nonzero skew term");
+        Check(!fromGt(2, 2, {{0, 10, 0, 0, 0, -8}}, "NAD83_UTM15N_Foot_US", "Meter") &&
+            !fromGt(2, 2, {{0, 10, 0, 0, 0, -8}}, "unknown", "Foot_US") &&
+            !fromGt(2, 2, {{0, -10, 0, 0, 0, -8}}) &&
+            !fromGt(2, 2, {{0, 10, 0, 0, 0, 8}}) &&
+            !fromGt(2, 2, {{nan, 10, 0, 0, 0, -8}}) &&
+            !fromGt(2, 2, {{0, 10, 0, 0, 0, -infinity}}) &&
+            !fromGt(1, 2, {{0, 10, 0, 0, 0, -8}}) &&
+            !fromGt(2, 0, {{0, 10, 0, 0, 0, -8}}) &&
+            !fromGt(2, 2, {{1e20, 1, 0, 0, 0, -8}}),
+            "GDAL transform rejects unsupported CRS/units, invalid axes, values and collapsed steps");
+    }
+    for(double origin : {0.0, 1e12})
+    {
+        const auto layout = fromGt(2, 2, {{origin, 11.5 / q, 0, origin, 0, -8 / q}});
+        Check(layout.has_value(), "north-up 11.5 by 8 metre transform is accepted");
+        if(!layout) continue;
+        ProjectedCase c;
+        c.domain.layout = *layout;
+        c.domain.cells = {{true, 46, 46}};
+        c.newHeights = {0, 0, 0, 0};
+        const auto flatResult = P::Storage(c.Survey(true), c.domain, c.Levels({2 / q}));
+        Check(flatResult.status == Status::Complete && flatResult.points.size() == 1 &&
+            Near(flatResult.coverage.boundaryAreaM2, 92) &&
+            Near(flatResult.points[0].waterAreaM2, 92) && Near(flatResult.points[0].volumeM3, 184),
+            "projected storage flat two metre depth over two 46 m2 faces");
+        c.newHeights = {0, 2 / q, 0, 2 / q};
+        const auto slopeResult = P::Storage(c.Survey(true), c.domain, c.Levels({1 / q}));
+        Check(slopeResult.status == Status::Complete && slopeResult.points.size() == 1 &&
+            Near(slopeResult.points[0].waterAreaM2, 46) && Near(slopeResult.points[0].volumeM3, 23),
+            "projected storage west-zero east-two metre slope at one metre stage");
+    }
     const auto rejectStorage = [](P::Survey survey, P::Domain domain, Hydrology::Levels levels,
         Status status, const char* label)
     {
