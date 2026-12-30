@@ -14,5 +14,6 @@ include($$PWD/../VersionMath.pri)
 RC_FILE =
 SOURCES += VolumesCheck.cpp
 HEADERS += ../../Inc/Hydrology/Volumes.h \
+           ../../Inc/Hydrology/ProjectedVolumes.h \
            ../../Inc/Math/CompensatedSum.h \
            ../../Inc/GisMath/TerrainGrid.h

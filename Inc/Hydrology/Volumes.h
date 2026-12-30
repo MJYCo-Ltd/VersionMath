@@ -157,27 +157,16 @@ inline bool ValidSourceIdentity(const Source& source)
 {
     return !source.projectId.empty() && !source.sourceId.empty() && source.version > 0;
 }
-inline bool SupportedSource(const Source& source)
+template<class DomainType>
+inline bool ValidDomainIdentity(const DomainType& domain)
 {
-    return source.horizontalCrs == "EPSG:4326" &&
-        source.verticalDatum == "WGS84_ELLIPSOID_METRE" && source.elevationUnit == "m";
+    return !domain.projectId.empty() && !domain.boundaryId.empty() &&
+        domain.boundaryVersion > 0 && !domain.areaSourceId.empty() && domain.areaVersion > 0;
 }
-inline Status Validate(const Survey& survey, const Domain& domain,
-    const GisMath::TerrainGrid& grid, std::string& error)
+// Dimensions have already been validated by the caller.
+template<class DomainType>
+inline Status ValidateAreas(const DomainType& domain, std::string& error)
 {
-    if(!ValidSourceIdentity(survey.source) || domain.projectId.empty() ||
-       domain.boundaryId.empty() || domain.boundaryVersion == 0 ||
-       domain.areaSourceId.empty() || domain.areaVersion == 0)
-    { error = "Explicit project/source/boundary/area identities and positive versions are required"; return Status::InvalidInput; }
-    if(!SupportedSource(survey.source) || domain.layout.horizontalCrs != "EPSG:4326" || domain.areaUnit != "m2")
-    { error = "Only EPSG:4326, WGS84_ELLIPSOID_METRE, m and confirmed horizontal m2 areas are supported"; return Status::Incompatible; }
-    if(!grid.IsValid() || domain.layout.columns < 2 || domain.layout.rows < 2 ||
-       !std::isfinite(domain.layout.westCenter) || !std::isfinite(domain.layout.southCenter) ||
-       !std::isfinite(domain.layout.longitudeStep) || !std::isfinite(domain.layout.latitudeStep) ||
-       domain.layout.longitudeStep <= 0 || domain.layout.latitudeStep <= 0)
-    { error = "Invalid geographic grid/domain geometry, samples or NoData semantics"; return Status::InvalidInput; }
-    if(survey.source.projectId != domain.projectId || !SameLayout(survey.grid, domain.layout))
-    { error = "Survey project and exact grid layout must match the common domain"; return Status::Incompatible; }
     const auto expected = std::uint64_t(domain.layout.columns - 1) * (domain.layout.rows - 1);
     if(domain.cells.size() != expected)
     { error = "Domain mask/area cell count does not match grid"; return Status::InvalidInput; }
@@ -188,13 +177,35 @@ inline Status Validate(const Survey& survey, const Domain& domain,
         { error = "Included triangle areas must be positive finite m2; excluded areas must be finite nonnegative"; return Status::InvalidInput; }
     return Status::Complete;
 }
+inline bool SupportedSource(const Source& source)
+{
+    return source.horizontalCrs == "EPSG:4326" &&
+        source.verticalDatum == "WGS84_ELLIPSOID_METRE" && source.elevationUnit == "m";
+}
+inline Status Validate(const Survey& survey, const Domain& domain,
+    const GisMath::TerrainGrid& grid, std::string& error)
+{
+    if(!ValidSourceIdentity(survey.source) || !ValidDomainIdentity(domain))
+    { error = "Explicit project/source/boundary/area identities and positive versions are required"; return Status::InvalidInput; }
+    if(!SupportedSource(survey.source) || domain.layout.horizontalCrs != "EPSG:4326" || domain.areaUnit != "m2")
+    { error = "Only EPSG:4326, WGS84_ELLIPSOID_METRE, m and confirmed horizontal m2 areas are supported"; return Status::Incompatible; }
+    if(!grid.IsValid() || domain.layout.columns < 2 || domain.layout.rows < 2 ||
+       !std::isfinite(domain.layout.westCenter) || !std::isfinite(domain.layout.southCenter) ||
+       !std::isfinite(domain.layout.longitudeStep) || !std::isfinite(domain.layout.latitudeStep) ||
+       domain.layout.longitudeStep <= 0 || domain.layout.latitudeStep <= 0)
+    { error = "Invalid geographic grid/domain geometry, samples or NoData semantics"; return Status::InvalidInput; }
+    if(survey.source.projectId != domain.projectId || !SameLayout(survey.grid, domain.layout))
+    { error = "Survey project and exact grid layout must match the common domain"; return Status::Incompatible; }
+    return ValidateAreas(domain, error);
+}
 struct Face
 {
     std::array<std::uint32_t, 3> indices;
     double area;
 };
-inline bool PrepareFaces(const GisMath::TerrainGrid& grid, const Domain& domain,
-    const GisMath::TerrainGrid* previous, std::vector<Face>& faces, Coverage& coverage)
+template<class Grid, class DomainType>
+inline bool PrepareFaces(const Grid& grid, const DomainType& domain,
+    const Grid* previous, std::vector<Face>& faces, Coverage& coverage)
 {
     Math::CompensatedSum boundary, valid, missing;
     bool numeric = true;
@@ -219,11 +230,76 @@ inline bool PrepareFaces(const GisMath::TerrainGrid& grid, const Domain& domain,
     if(coverage.boundaryAreaM2 > 0) coverage.coverageFraction = coverage.validAreaM2 / coverage.boundaryAreaM2;
     return std::isfinite(coverage.coverageFraction);
 }
+inline bool PrepareFaces(const GisMath::TerrainGrid& grid, const Domain& domain,
+    const GisMath::TerrainGrid* previous, std::vector<Face>& faces, Coverage& coverage)
+{
+    return PrepareFaces<GisMath::TerrainGrid, Domain>(grid, domain, previous, faces, coverage);
+}
 inline Status CoverageStatus(const Coverage& coverage)
 {
     if(coverage.boundaryAreaM2 == 0.0) return Status::EmptyBoundary;
     if(coverage.validAreaM2 == 0.0) return Status::NoCoverage;
     return coverage.missingAreaM2 == 0.0 ? Status::Complete : Status::Partial;
+}
+// Accessors return metres for vertices of already prepared, valid faces only.
+// Both public coordinate families use these same accumulation algorithms.
+template<class Elevation>
+inline bool AccumulateStorage(const std::vector<Face>& faces, const std::vector<double>& levelsM,
+    Elevation elevation, std::vector<StoragePoint>& points, std::string& error)
+{
+    for(double level : levelsM)
+    {
+        Math::CompensatedSum area, volume;
+        for(const auto& face : faces)
+        {
+            std::array<double, 3> depth;
+            for(unsigned k = 0; k < 3; ++k) depth[k] = level - elevation(face.indices[k]);
+            if(!std::isfinite(depth[0]) || !std::isfinite(depth[1]) || !std::isfinite(depth[2]))
+            { error = "Water depth subtraction overflow"; return false; }
+            const auto wet = IntegratePositive(face.area, depth);
+            if(!area.Add(wet.area) || !volume.Add(wet.volume))
+            { error = "Storage integral overflow"; return false; }
+        }
+        if(!std::isfinite(area.Value()) || !std::isfinite(volume.Value()))
+        { error = "Storage accumulation overflow"; return false; }
+        points.push_back({level, area.Value(), volume.Value()});
+    }
+    return true;
+}
+template<class PreviousElevation, class CurrentElevation>
+inline bool AccumulateChange(const std::vector<Face>& faces, std::size_t sampleCount,
+    PreviousElevation previousElevation, CurrentElevation currentElevation,
+    std::optional<CoveredChange>& covered, std::vector<double>& vertexChangeM,
+    std::vector<std::uint32_t>& indices, std::string& error)
+{
+    vertexChangeM.assign(sampleCount, std::numeric_limits<double>::quiet_NaN());
+    Math::CompensatedSum deposition, erosion, net;
+    for(const auto& face : faces)
+    {
+        std::array<double, 3> delta, reverse;
+        for(unsigned k = 0; k < 3; ++k)
+        {
+            const auto index = face.indices[k];
+            delta[k] = currentElevation(index) - previousElevation(index);
+            reverse[k] = -delta[k];
+            if(!std::isfinite(delta[k]))
+            { error = "Survey difference overflow"; return false; }
+            vertexChangeM[index] = delta[k];
+            const double piece = std::copysign(Product({face.area, std::abs(delta[k]), 1.0 / 3.0}), delta[k]);
+            if(!net.Add(piece))
+            { error = "Net change accumulation overflow"; return false; }
+        }
+        const auto positive = IntegratePositive(face.area, delta);
+        const auto negative = IntegratePositive(face.area, reverse);
+        if(!deposition.Add(positive.volume) || !erosion.Add(negative.volume))
+        { error = "Deposition or erosion integral overflow"; return false; }
+        indices.insert(indices.end(), face.indices.begin(), face.indices.end());
+    }
+    const CoveredChange totals{deposition.Value(), erosion.Value(), net.Value()};
+    if(!std::isfinite(totals.depositionM3) || !std::isfinite(totals.erosionM3) || !std::isfinite(totals.netM3))
+    { error = "Change totals overflow"; return false; }
+    covered = totals;
+    return true;
 }
 inline void Fail(StorageResult& result, Status status, const std::string& error)
 {
@@ -256,23 +332,9 @@ inline StorageResult Storage(const Survey& survey, const Domain& domain, const L
     { Detail::Fail(result, Status::NumericError, "Coverage area accumulation overflow"); return result; }
     result.status = Detail::CoverageStatus(result.coverage);
     if(result.status == Status::EmptyBoundary || result.status == Status::NoCoverage) return result;
-    for(double level : levels.values)
-    {
-        Math::CompensatedSum area, volume;
-        for(const auto& face : faces)
-        {
-            std::array<double, 3> depth;
-            for(unsigned k = 0; k < 3; ++k) depth[k] = level - survey.grid.elevations[face.indices[k]];
-            if(!std::isfinite(depth[0]) || !std::isfinite(depth[1]) || !std::isfinite(depth[2]))
-            { Detail::Fail(result, Status::NumericError, "Water depth subtraction overflow"); return result; }
-            const auto wet = Detail::IntegratePositive(face.area, depth);
-            if(!area.Add(wet.area) || !volume.Add(wet.volume))
-            { Detail::Fail(result, Status::NumericError, "Storage integral overflow"); return result; }
-        }
-        if(!std::isfinite(area.Value()) || !std::isfinite(volume.Value()))
-        { Detail::Fail(result, Status::NumericError, "Storage accumulation overflow"); return result; }
-        result.points.push_back({level, area.Value(), volume.Value()});
-    }
+    if(!Detail::AccumulateStorage(faces, levels.values,
+        [&](std::uint32_t index) { return survey.grid.elevations[index]; }, result.points, result.error))
+        Detail::Fail(result, Status::NumericError, result.error);
     return result;
 }
 
@@ -293,33 +355,11 @@ inline ChangeResult Compare(const Survey& previous, const Survey& current, const
     { Detail::Fail(result, Status::NumericError, "Common coverage area accumulation overflow"); return result; }
     result.status = Detail::CoverageStatus(result.coverage);
     if(result.status == Status::EmptyBoundary || result.status == Status::NoCoverage) return result;
-    result.vertexChangeM.assign(current.grid.elevationCount, std::numeric_limits<double>::quiet_NaN());
-    Math::CompensatedSum deposition, erosion, net;
-    for(const auto& face : faces)
-    {
-        std::array<double, 3> delta, reverse;
-        for(unsigned k = 0; k < 3; ++k)
-        {
-            const auto index = face.indices[k];
-            delta[k] = current.grid.elevations[index] - previous.grid.elevations[index];
-            reverse[k] = -delta[k];
-            if(!std::isfinite(delta[k]))
-            { Detail::Fail(result, Status::NumericError, "Survey difference overflow"); return result; }
-            result.vertexChangeM[index] = delta[k];
-            const double piece = std::copysign(Detail::Product({face.area, std::abs(delta[k]), 1.0 / 3.0}), delta[k]);
-            if(!net.Add(piece))
-            { Detail::Fail(result, Status::NumericError, "Net change accumulation overflow"); return result; }
-        }
-        const auto positive = Detail::IntegratePositive(face.area, delta);
-        const auto negative = Detail::IntegratePositive(face.area, reverse);
-        if(!deposition.Add(positive.volume) || !erosion.Add(negative.volume))
-        { Detail::Fail(result, Status::NumericError, "Deposition or erosion integral overflow"); return result; }
-        result.indices.insert(result.indices.end(), face.indices.begin(), face.indices.end());
-    }
-    const CoveredChange covered{deposition.Value(), erosion.Value(), net.Value()};
-    if(!std::isfinite(covered.depositionM3) || !std::isfinite(covered.erosionM3) || !std::isfinite(covered.netM3))
-    { Detail::Fail(result, Status::NumericError, "Change totals overflow"); return result; }
-    result.covered = covered;
+    if(!Detail::AccumulateChange(faces, current.grid.elevationCount,
+        [&](std::uint32_t index) { return previous.grid.elevations[index]; },
+        [&](std::uint32_t index) { return current.grid.elevations[index]; },
+        result.covered, result.vertexChangeM, result.indices, result.error))
+        Detail::Fail(result, Status::NumericError, result.error);
     return result;
 }
 }
