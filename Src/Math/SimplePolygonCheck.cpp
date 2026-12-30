@@ -67,6 +67,11 @@ int CheckSimplePolygon()
           mesh.indices.size()==6,"collinear intermediate point");
     check(!Math::TriangulateSimplePolygon({{0,0,0},{3,3,0},{0,3,0},{2,0,0}},mesh),"self intersection rejected");
     check(!Math::TriangulateSimplePolygon({{0,0,0},{3,0,0},{1,0,0},{3,3,0},{0,3,0}},mesh),"backtracking rejected");
+    check(!Math::TriangulateSimplePolygon({{0,0,0},{4,0,0},{4,4,0},{2,4,0},{2,0,0},{0,4,0}},mesh) &&
+          mesh.vertices.empty() && mesh.indices.empty(),"nonadjacent vertex touching an edge rejected and cleared");
+    check(!Math::TriangulateSimplePolygon({{0,0,0},{4,0,0},{4,4,0},{0,4,0},{0,2,0},
+          {3,2,0},{3,0,0},{1,0,0},{1,1,0},{0,1,0}},mesh) &&
+          mesh.vertices.empty() && mesh.indices.empty(),"nonadjacent collinear overlap rejected and cleared");
     check(!Math::TriangulateSimplePolygon({{0,0,0},{1,0,0},{2,0,0}},mesh),"collinear ring rejected");
     check(!Math::TriangulateSimplePolygon({{0,0,0},{0,0,0},{0,0,0}},mesh),"coincident ring rejected");
     check(!Math::TriangulateSimplePolygon({{0,0,0},{1,0,0}},mesh),"short ring rejected");

@@ -59,6 +59,21 @@ int CheckTriangleMesh()
     mesh.Build(layered, faces);
     nearest = infinity;
     check(mesh.Intersect(layered, faces, Point{0.25,0.25,12}, Point{0,0,-1}, nearest) && nearest == 1.0);
+    // Exercise actual tree branches against the public triangle primitive,
+    // including shared edges, vertices, oblique rays and finite upper bounds.
+    for(const Point& origin : {Point{.25,.25,12}, Point{.5,.5,12}, Point{0,0,12},
+        Point{.25,.25,5.5}, Point{2,2,12}})
+        for(const Point& direction : {Point{0,0,-2}, Point{.05,0,-1}, Point{0,0,1}})
+            for(double bound : {infinity, .1, 4.0})
+            {
+                double direct = bound, indexed = bound;
+                bool directHit = false;
+                for(std::size_t i = 0; i < faces.size(); i += 3)
+                    directHit = Math::IntersectRayTriangle(origin,direction,layered[faces[i]],
+                        layered[faces[i+1]],layered[faces[i+2]],direct) || directHit;
+                const bool indexedHit = mesh.Intersect(layered,faces,origin,direction,indexed);
+                check(indexedHit == directHit && indexed == direct);
+            }
 
     // Barycentric bounds slack follows mesh scale, with no metre assumption.
     for(double scale : {1e-6, 1e9})

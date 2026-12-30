@@ -26,9 +26,10 @@
 
 - 传入西南样本中心、经纬两个正格距、行列数、连续双精度样本及可选缺测标记。样本从北向南排，每行从西向东。内存由调用方持有，格网视图存续期间不得移动、释放或更改。数据换版时构造新视图。
 - 建立视图时校验有限性、范围、尺寸及样本数量，使用 `IsValid()` 和 `ValidationError()` 判断结果。缺测标记可为指定有限数或显式 NaN。未声明的非有限样本使格网无效。合法负高程与零均保留。
-- `Sample(lon, lat)` 按原始样本在单元内做三角形重心插值，固定从西北向东南剖分，每次最多检查四个相邻单元。覆盖止于首末样本中心，不外推，不环绕日期变更线。格点缺测或相应三角形不完整时不跨孔补值。共边取可用侧，独立有效顶点可查询。
+- `Sample(lon, lat)` 按原始样本在单元内做三角形重心插值，固定从西北向东南剖分，每次查询复用行列取整结果和对角线容差，最多检查四个相邻单元。覆盖止于首末样本中心，不外推，不环绕日期变更线。格点缺测或相应三角形不完整时不跨孔补值。共边取可用侧，独立有效顶点可查询。
 - `BuildIndices()` 返回同一划分下的有效三角形。全缺测格网可以有效但没有可绘制面。仅 `TerrainGridStatus::Valid` 有可用高程，其他状态为 `InvalidGrid`、`InvalidCoordinate`、`OutsideCoverage`、`NoData`，高程为 NaN。`Height()` 只返回高程。
 - `ForEachTriangle` 按北行优先枚举每个单元的西南面、东北面和有效标志，含缺测面。`BuildIndices` 和 [Hydrology](../Hydrology/README.md) 共用此入口。两期同网格时用 `IsValidTriangle` 检查另一测期对应三个样本是否齐全。
+- 经纬度和投影入口在各自校验坐标系、布局与样本数量后，共用 `TerrainGridTopology` 的样本检查、三角形索引和有效性判断。指定缺测值时，一个单元的两面共用西北和东南两个顶点的判断。未指定缺测值时，构造成功已保证样本有限，`BuildIndices` 可以一次预留每单元六个索引。带缺测标记的格网按有效面增长，避免为全缺测区域分配整幅索引。
 - [Math 三角网与简单多边形](../Math/README.md#三角网与简单多边形)负责直角坐标系中的三角网求交和简单环剖分。地形插值直接基于地理格网，不从显示网格反算高程。
 
 ## 地形定向回归
@@ -39,9 +40,12 @@
 qmake "%VM_ROOT%\Src\GisMath\TerrainCheck.pro" -spec win32-msvc CONFIG+=release "VERSIONMATH_OUT=%VM_OUT%"
 nmake release
 "%VM_OUT%\TerrainCheck.exe"
+"%VM_OUT%\TerrainCheck.exe" --benchmark 9 129
 ```
 
-[TerrainCheck.pro](TerrainCheck.pro) 编译[格网测试](TerrainGridCheck.cpp)及 Math 的三角网和简单环测试。三个结果均须为零失败，程序退出码为 0。覆盖负值和实测零、缺测和孤点、边界和不同分辨率、异常输入、最近命中、不同尺度及简单凹环。
+[TerrainCheck.pro](TerrainCheck.pro) 编译[格网测试](TerrainGridCheck.cpp)及 Math 的三角网和简单环测试。三个结果均须为零失败，程序退出码为 0。覆盖负值和实测零、缺测和孤点、边界和不同分辨率、异常输入、最近命中、不同尺度及简单凹环。 缺测区共边还通过 `BuildIndices` 导出的三角形做垂直射线查询，与格网插值交叉核对。
+
+`--benchmark [重复次数] [边长]` 可独立运行，默认 7 次、129 个顶点一边。重复次数为 1～51，边长为 3～513。依次测量 `sample`、`indices`、`ray` 和 `polygon`。每个单元查询一个内点，索引射线使用同一批平面位置，命中高程与 `Sample` 核对。射线计时不含构树。多边形采用与边长相同数量的顶点。计时与数值对照方法见[开发与验证](../Readme.txt)。
 
 ## 源码如何组织
 

@@ -1,6 +1,6 @@
 # VersionMath
 
-VersionMath 是一组用 C、C++ 实现的数学、地理和卫星计算库。需要计算某一时刻的卫星位置，可以从 `Satellite` 开始。需要一段时间内的轨迹或地面站可见时段，可以直接使用 `SatelliteToolKit`。只做数学运算时链接 `Math` 即可。地理计算还需链接 `GisMath`。
+VersionMath 是一组用 C、C++ 实现的数学、地理、水文和卫星计算库。需要计算某一时刻的卫星位置，可以从 `Satellite` 开始。需要一段时间内的轨迹或地面站可见时段，可以直接使用 `SatelliteToolKit`。向量矩阵等传统接口链接 `Math`，测地线等接口还需链接 `GisMath`。地形格网、三角网、简单多边形和水文计算只需 C++17 头文件。
 
 ## 按任务找入口
 
@@ -8,6 +8,7 @@ VersionMath 是一组用 C、C++ 实现的数学、地理和卫星计算库。�
 | --- | --- | --- |
 | 做向量、矩阵和姿态运算，插值或积分 | [Math](Src/Math/README.md) | [VecMat.h](Inc/Math/VecMat.h)、[YPRAngle.h](Inc/Math/YPRAngle.h)、[Intpol.h](Inc/Math/Intpol.h) |
 | 转换经纬高、计算地面距离、方位和仰角 | [GisMath](Src/GisMath/README.md) | [GisMath.h](Inc/GisMath/GisMath.h) |
+| 查询地形高程、生成有效面索引、射线求交与简单多边形剖分 | [GisMath 格网](Src/GisMath/README.md#规则经纬度高程格网)、[Math 几何](Src/Math/README.md#三角网与简单多边形) | [TerrainGrid.h](Inc/GisMath/TerrainGrid.h)、[TriangleMesh.h](Inc/Math/TriangleMesh.h)、[SimplePolygon.h](Inc/Math/SimplePolygon.h) |
 | 计算有效水面面积、静态几何库容和两期冲淤 | [Hydrology](Src/Hydrology/README.md) | [经纬度](Inc/Hydrology/Volumes.h)、[NAD83 UTM 15N 投影](Inc/Hydrology/ProjectedVolumes.h)、[数值回归](Src/Hydrology/VolumesCheck.pro) |
 | 换算时间和参考系，传播轨道，查询日月位置或计算摄动力 | [Satellite](Src/Satellite/README.md) | [TimeSys.h](Inc/Satellite/TimeSys.h)、[CoorSys.h](Inc/Satellite/CoorSys.h)、[Kepler.h](Inc/Satellite/Kepler.h)、[SGP4.h](Inc/Satellite/SGP4.h) |
 | 生成轨迹和星座，判断可见性、计算覆盖范围或定位精度因子 | [SatelliteToolKit](Src/SatelliteToolKit/README.md) | [数据结构](Inc/SatelliteToolKit/SatelliteToolKit_TypeDef.h)、[任务接口](Inc/SatelliteToolKit/SatelliteToolKit.h) |
@@ -15,7 +16,7 @@ VersionMath 是一组用 C、C++ 实现的数学、地理和卫星计算库。�
 
 ## 模块如何连接
 
-[STK.pro](Src/STK.pro) 按表格顺序构建四个库和一个测试工程。图中箭头从调用方指向它直接链接的库。`TestSOFA` 是同一测试工程的另一种构建配置。
+[STK.pro](Src/STK.pro) 构建 Math、GisMath、Satellite、SatelliteToolKit 和 TestSTK。图中箭头从调用方指向它直接链接的库。`TestSOFA` 是同一测试工程的另一种构建配置。 地形和水文的测试工程分别见 [TerrainCheck](Src/GisMath/README.md#地形定向回归) 和 [VolumesCheck](Src/Hydrology/README.md#可复跑验收)，需单独构建。
 
 ```mermaid
 flowchart TD

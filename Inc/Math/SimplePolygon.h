@@ -87,6 +87,9 @@ inline bool TriangulateSimplePolygon(const std::vector<SimplePolygonPoint>& inpu
     {
         return (b.x-a.x)*(c.y-a.y) - (b.y-a.y)*(c.x-a.x);
     };
+    std::vector<Point2> plane;
+    plane.reserve(local.size());
+    for(const auto& p : local) plane.push_back(project(p));
     // Remove only intermediate collinear points, never a reversal/backtrack.
     bool changed = true;
     while(changed && local.size() > 3)
@@ -94,22 +97,21 @@ inline bool TriangulateSimplePolygon(const std::vector<SimplePolygonPoint>& inpu
         changed = false;
         for(std::size_t i = 0; i < local.size(); ++i)
         {
-            const auto a = project(local[(i + local.size() - 1) % local.size()]);
-            const auto b = project(local[i]);
-            const auto c = project(local[(i + 1) % local.size()]);
+            const auto& a = plane[(i + local.size() - 1) % local.size()];
+            const auto& b = plane[i];
+            const auto& c = plane[(i + 1) % local.size()];
             if(std::abs(cross(a,b,c)) <= areaEpsilon && Dot(b-a,c-b) >= 0.0)
             {
                 local.erase(local.begin() + i);
+                plane.erase(plane.begin() + i);
                 changed = true;
                 break;
             }
         }
     }
-    std::vector<Point2> plane;
-    for(const auto& p : local) plane.push_back(project(p));
-    const auto onSegment = [&](const Point2& a, const Point2& b, const Point2& p)
+    const auto onSegment = [&](const Point2& a, const Point2& b, const Point2& p, double signedArea)
     {
-        return std::abs(cross(a,b,p)) <= areaEpsilon &&
+        return std::abs(signedArea) <= areaEpsilon &&
             p.x >= std::min(a.x,b.x)-distanceEpsilon && p.x <= std::max(a.x,b.x)+distanceEpsilon &&
             p.y >= std::min(a.y,b.y)-distanceEpsilon && p.y <= std::max(a.y,b.y)+distanceEpsilon;
     };
@@ -130,7 +132,8 @@ inline bool TriangulateSimplePolygon(const std::vector<SimplePolygonPoint>& inpu
             const double abC = cross(a,b,c), abD = cross(a,b,d), cdA = cross(c,d,a), cdB = cross(c,d,b);
             if(((abC > areaEpsilon && abD < -areaEpsilon) || (abC < -areaEpsilon && abD > areaEpsilon)) &&
                ((cdA > areaEpsilon && cdB < -areaEpsilon) || (cdA < -areaEpsilon && cdB > areaEpsilon))) return false;
-            if(onSegment(a,b,c) || onSegment(a,b,d) || onSegment(c,d,a) || onSegment(c,d,b)) return false;
+            if(onSegment(a,b,c,abC) || onSegment(a,b,d,abD) ||
+               onSegment(c,d,a,cdA) || onSegment(c,d,b,cdB)) return false;
         }
     }
     if(std::abs(twiceArea) <= areaEpsilon) return false;

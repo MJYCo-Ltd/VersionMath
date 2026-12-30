@@ -1,5 +1,6 @@
 #include <Hydrology/Volumes.h>
 #include <Hydrology/ProjectedVolumes.h>
+#include "../CheckBenchmark.h"
 #ifdef HYDROLOGY_RK4_REFERENCE
 #include <Math/RK4.h>
 #endif
@@ -192,7 +193,7 @@ void CheckValidation()
     auto previous = c.Survey(false), current = c.Survey(true);
     current.source.version = previous.source.version;
     auto change = Hydrology::Compare(previous, current, c.domain);
-    Check(change.status == Hydrology::Status::StaleSource && !change.covered && change.indices.empty(),
+    Check(change.status == Hydrology::Status::StaleSource && !change.covered && change.indices.empty() && change.vertexChangeM.empty(),
         "same source version must strictly increase");
     current.source.version = 0;
     Check(Hydrology::Compare(previous, current, c.domain).status == Hydrology::Status::InvalidInput, "invalid source version is not freshness proof");
@@ -203,6 +204,10 @@ void CheckValidation()
         "different sources use explicit caller previous/current ordering");
     c.newHeights[0] = std::numeric_limits<double>::infinity();
     rejectStorage(c.Survey(true), c.domain, c.Levels({0}), Hydrology::Status::InvalidInput, "undeclared non-finite elevation rejected");
+    const auto invalid = Hydrology::Compare(c.Survey(false), c.Survey(true), c.domain);
+    Check(invalid.status == Hydrology::Status::InvalidInput && !invalid.error.empty() &&
+        !invalid.covered && invalid.indices.empty() && invalid.vertexChangeM.empty(),
+        "invalid geographic comparison clears all numerical outputs");
 }
 void CheckNumerics()
 {
@@ -250,6 +255,24 @@ void CheckNumerics()
         const auto change = Hydrology::Compare(c.Survey(false), c.Survey(true), c.domain);
         Check(change.status == Hydrology::Status::NumericError && !change.covered &&
             change.indices.empty() && change.vertexChangeM.empty(), "survey difference overflow removes numerical/mesh outputs");
+    }
+    {
+        Case c;
+        const double maximum = std::numeric_limits<double>::max();
+        c.columns = c.domain.layout.columns = 4;
+        c.rows = c.domain.layout.rows = 2;
+        c.domain.cells = {{true,1,1},{false,0,0},{true,1,1}};
+        c.newHeights = {0,0,-maximum,-maximum, 0,0,-maximum,-maximum};
+        // The second requested level overflows accumulation in the first
+        // cell, but the first level fails subtraction only in the last cell.
+        // Traversal order must retain the first requested level's failure.
+        const auto storage = Hydrology::Storage(c.Survey(true),c.domain,
+            c.Levels({maximum*.25,maximum*.75}));
+        Check(storage.status == Hydrology::Status::NumericError &&
+            storage.error == "Water depth subtraction overflow" && storage.points.empty() &&
+            storage.coverage.boundaryAreaM2 == 0 && storage.coverage.validAreaM2 == 0 &&
+            storage.coverage.missingAreaM2 == 0 && storage.coverage.coverageFraction == 0,
+            "multilevel failure preserves earliest requested level error and clears coverage and points");
     }
 }
 void CheckCompensatedSum()
@@ -483,6 +506,66 @@ struct ProjectedCase
         return {"test-project", "projected-water-levels", 1, "NAVD88", "Foot_US", std::move(values)};
     }
 };
+// Reuse the same independent hand calculation at both public entry points.
+// Three selected cells share vertices; the fourth cell alone uses vertex 8.
+template<class TestCase, class Storage, class Compare>
+void CheckSharedVertexCase(TestCase& c, double unitM, Storage storage, Compare compare)
+{
+    c.domain.layout.columns = c.domain.layout.rows = 3;
+    c.domain.cells = {{true,3,6},{true,3,6},{true,3,6},{false,0,0}};
+    c.oldHeights.assign(9,0);
+    c.newHeights = {-1/unitM,0,1/unitM, -1/unitM,0,1/unitM, -1/unitM,0,1/unitM};
+    const auto change = compare(c.Survey(false),c.Survey(true),c.domain);
+    Check(change.status == Hydrology::Status::Complete && change.covered &&
+        Near(change.coverage.boundaryAreaM2,27) && Near(change.coverage.validAreaM2,27) &&
+        Near(change.coverage.missingAreaM2,0) && Near(change.coverage.coverageFraction,1),
+        "multicell shared-vertex mask has complete selected coverage at both entry points");
+    if(change.covered)
+        Check(Near(change.covered->depositionM3,5) && Near(change.covered->erosionM3,8) &&
+            Near(change.covered->netM3,-3), "multicell positive and negative hand integrals retain both components");
+    Check(change.indices == std::vector<std::uint32_t>{0,3,4,0,4,1, 1,4,5,1,5,2, 3,6,7,3,7,4} &&
+        change.vertexChangeM.size() == 9, "shared-vertex change topology follows selected cells once");
+    if(change.vertexChangeM.size() == 9)
+    {
+        for(unsigned i = 0; i < 8; ++i)
+            Check(Near(change.vertexChangeM[i],double(i%3)-1), "selected shared vertices retain signed metre differences");
+        Check(std::isnan(change.vertexChangeM[8]), "finite but unselected vertex remains NaN in change output");
+    }
+    const auto levels = c.Levels({-.5/unitM,2/unitM,.5/unitM,.5/unitM,-2/unitM});
+    const auto curve = storage(c.Survey(true),c.domain,levels);
+    Check(curve.status == Hydrology::Status::Complete && curve.points.size() == levels.values.size(),
+        "multicell unordered repeated levels produce one result per input");
+    if(curve.points.size() == levels.values.size())
+    {
+        for(std::size_t i = 0; i < levels.values.size(); ++i)
+        {
+            const auto single = storage(c.Survey(true),c.domain,c.Levels({levels.values[i]}));
+            Check(single.status == curve.status && single.points.size() == 1 &&
+                Near(curve.points[i].levelM,levels.values[i]*unitM), "batch preserves original water-level order in metres");
+            if(single.points.size() == 1)
+                Check(Near(curve.points[i].waterAreaM2,single.points[0].waterAreaM2) &&
+                    Near(curve.points[i].volumeM3,single.points[0].volumeM3),
+                    "multicell batch agrees with independent single-level public calls");
+        }
+        Check(Near(curve.points[1].waterAreaM2,27) && Near(curve.points[1].volumeM3,57) &&
+            Near(curve.points[4].waterAreaM2,0) && Near(curve.points[4].volumeM3,0) &&
+            curve.points[2].volumeM3 == curve.points[3].volumeM3 &&
+            curve.points[2].waterAreaM2 == curve.points[3].waterAreaM2,
+            "wet and dry multicell hand totals and duplicate levels");
+    }
+}
+void CheckSharedVertices()
+{
+    Case geographic;
+    geographic.columns = geographic.rows = 3;
+    CheckSharedVertexCase(geographic,1.0,
+        [](const auto& survey,const auto& domain,const auto& levels) { return Hydrology::Storage(survey,domain,levels); },
+        [](const auto& before,const auto& after,const auto& domain) { return Hydrology::Compare(before,after,domain); });
+    ProjectedCase projected;
+    CheckSharedVertexCase(projected,ProjectedFootM,
+        [](const auto& survey,const auto& domain,const auto& levels) { return P::Storage(survey,domain,levels); },
+        [](const auto& before,const auto& after,const auto& domain) { return P::Compare(before,after,domain); });
+}
 void CheckProjectedVolumes()
 {
     using Hydrology::Status;
@@ -841,9 +924,141 @@ void CheckProjectedVolumes()
             "original geographic Storage still rejects NAD83 UTM/NAVD88/metre source");
     }
 }
+void BenchmarkCoverage(CheckBenchmark::Values& values, const Hydrology::Coverage& coverage)
+{
+    values.Require(coverage.boundaryAreaM2 > 0 && coverage.validAreaM2 > 0 &&
+        coverage.missingAreaM2 >= 0 && coverage.coverageFraction > 0 && coverage.coverageFraction <= 1 &&
+        Near(coverage.validAreaM2+coverage.missingAreaM2,coverage.boundaryAreaM2));
+    values.Add(coverage.boundaryAreaM2);
+    values.Add(coverage.validAreaM2);
+    values.Add(coverage.missingAreaM2);
+    values.Add(coverage.coverageFraction);
+}
+template<class Result>
+CheckBenchmark::Values BenchmarkStorageValues(const Result& result, std::size_t count)
+{
+    CheckBenchmark::Values values;
+    values.Require((result.status == Hydrology::Status::Complete || result.status == Hydrology::Status::Partial) &&
+        result.error.empty() && result.points.size() == count && result.metadata.waterLevels &&
+        result.metadata.waterLevels->values.size() == count);
+    values.Add(double(result.status));
+    BenchmarkCoverage(values,result.coverage);
+    values.Add(double(result.points.size()));
+    for(const auto& point : result.points)
+    {
+        values.Require(point.waterAreaM2 >= 0 && point.waterAreaM2 <= result.coverage.validAreaM2 && point.volumeM3 >= 0);
+        values.Add(point.levelM); values.Add(point.waterAreaM2); values.Add(point.volumeM3);
+    }
+    if(result.metadata.waterLevels)
+        for(double level : result.metadata.waterLevels->values) values.Add(level);
+    return values;
+}
+template<class Result>
+CheckBenchmark::Values BenchmarkChangeValues(const Result& result, std::size_t vertexCount)
+{
+    CheckBenchmark::Values values;
+    values.Require((result.status == Hydrology::Status::Complete || result.status == Hydrology::Status::Partial) &&
+        result.error.empty() && result.covered && result.vertexChangeM.size() == vertexCount &&
+        !result.indices.empty() && result.indices.size()%3 == 0);
+    values.Add(double(result.status));
+    BenchmarkCoverage(values,result.coverage);
+    if(result.covered)
+    {
+        values.Require(result.covered->depositionM3 >= 0 && result.covered->erosionM3 >= 0);
+        values.Add(result.covered->depositionM3); values.Add(result.covered->erosionM3); values.Add(result.covered->netM3);
+    }
+    std::vector<bool> used(vertexCount,false);
+    values.Add(double(result.indices.size()));
+    for(auto index : result.indices)
+    {
+        values.Require(index < vertexCount);
+        if(index < vertexCount) used[index] = true;
+        values.Add(double(index));
+    }
+    values.Add(double(result.vertexChangeM.size()));
+    for(std::size_t i = 0; i < result.vertexChangeM.size(); ++i)
+    {
+        const double value = result.vertexChangeM[i];
+        values.Require(i < used.size() && (used[i] ? std::isfinite(value) : std::isnan(value)));
+        values.AddMissing(value);
+    }
+    return values;
+}
+bool BenchmarkVolumes(const CheckBenchmark::Options& options)
+{
+    Case geographic;
+    ProjectedCase projected;
+    const auto n = options.size;
+    geographic.columns = geographic.rows = n;
+    geographic.domain.layout.columns = geographic.domain.layout.rows = n;
+    geographic.domain.layout.longitudeStep = geographic.domain.layout.latitudeStep = .0001;
+    projected.domain.layout.columns = projected.domain.layout.rows = n;
+    geographic.oldHeights.clear(); geographic.newHeights.clear();
+    projected.oldHeights.clear(); projected.newHeights.clear();
+    geographic.domain.cells.clear();
+    for(unsigned row = 0; row < n; ++row) for(unsigned col = 0; col < n; ++col)
+    {
+        const double before = double((row*17+col*31)%97)*.125 - 6 + row*.002;
+        const double after = before + (int((row*7+col*3)%11)-5)*.125;
+        const bool oldMissing = (row*7+col*11)%101 == 23;
+        const bool newMissing = (row*13+col*5)%103 == 17;
+        geographic.oldHeights.push_back(oldMissing ? -9999 : before);
+        geographic.newHeights.push_back(newMissing ? -9999 : after);
+        projected.oldHeights.push_back(oldMissing ? -9999 : before/ProjectedFootM);
+        projected.newHeights.push_back(newMissing ? -9999 : after/ProjectedFootM);
+        if(row+1 < n && col+1 < n)
+        {
+            const bool included = (row+2*col)%17 != 3;
+            geographic.domain.cells.push_back({included, included ? 1+(row+col)%5*.125 : 0,
+                included ? 1+(row*3+col)%7*.0625 : 0});
+        }
+    }
+    projected.domain.cells = geographic.domain.cells;
+    std::vector<double> geoLevelValues, projectedLevelValues;
+    for(unsigned i = 0; i < 16; ++i)
+    {
+        // A reproducible permutation with a duplicate and dry/partly wet levels.
+        const double level = -5 + (i == 15 ? 7 : (i*7)%16)*.75;
+        geoLevelValues.push_back(level);
+        projectedLevelValues.push_back(level/ProjectedFootM);
+    }
+    const auto geoBefore = geographic.Survey(false), geoAfter = geographic.Survey(true);
+    const auto projectedBefore = projected.Survey(false), projectedAfter = projected.Survey(true);
+    const auto geoOne = geographic.Levels({.5}), geoMany = geographic.Levels(geoLevelValues);
+    const auto projectedOne = projected.Levels({.5/ProjectedFootM}), projectedMany = projected.Levels(projectedLevelValues);
+    bool ok = CheckBenchmark::Run("geo_storage1",options.repeats,
+        [&]() { return Hydrology::Storage(geoAfter,geographic.domain,geoOne); },
+        [](const auto& result) { return BenchmarkStorageValues(result,1); });
+    ok = CheckBenchmark::Run("geo_storage16",options.repeats,
+        [&]() { return Hydrology::Storage(geoAfter,geographic.domain,geoMany); },
+        [](const auto& result) { return BenchmarkStorageValues(result,16); }) && ok;
+    ok = CheckBenchmark::Run("geo_compare",options.repeats,
+        [&]() { return Hydrology::Compare(geoBefore,geoAfter,geographic.domain); },
+        [&](const auto& result) { return BenchmarkChangeValues(result,std::size_t(n)*n); }) && ok;
+    ok = CheckBenchmark::Run("projected_storage1",options.repeats,
+        [&]() { return P::Storage(projectedAfter,projected.domain,projectedOne); },
+        [](const auto& result) { return BenchmarkStorageValues(result,1); }) && ok;
+    ok = CheckBenchmark::Run("projected_storage16",options.repeats,
+        [&]() { return P::Storage(projectedAfter,projected.domain,projectedMany); },
+        [](const auto& result) { return BenchmarkStorageValues(result,16); }) && ok;
+    ok = CheckBenchmark::Run("projected_compare",options.repeats,
+        [&]() { return P::Compare(projectedBefore,projectedAfter,projected.domain); },
+        [&](const auto& result) { return BenchmarkChangeValues(result,std::size_t(n)*n); }) && ok;
+    return ok;
+}
 }
 int main(int argc, char** argv)
 {
+    if(argc >= 2 && std::strcmp(argv[1],"--benchmark") == 0)
+    {
+        CheckBenchmark::Options options;
+        if(!CheckBenchmark::Parse(argc,argv,options))
+        {
+            std::fprintf(stderr,"Usage: VolumesCheck --benchmark [repeats:1..51] [size:3..513]\n");
+            return 2;
+        }
+        return BenchmarkVolumes(options) ? 0 : 1;
+    }
     if(argc != 2)
     {
         std::fprintf(stderr, "Usage: VolumesCheck <required fixtures/flat-zones directory>\n");
@@ -855,6 +1070,7 @@ int main(int argc, char** argv)
     CheckValidation();
     CheckNumerics();
     CheckProjectedVolumes();
+    CheckSharedVertices();
 #ifdef HYDROLOGY_RK4_REFERENCE
     CheckRK4Reference();
 #endif

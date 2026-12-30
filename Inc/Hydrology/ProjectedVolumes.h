@@ -118,20 +118,14 @@ public:
     bool IsValidTriangle(const GisMath::TerrainGridTopology::Triangle& indices) const
     {
         if(!m_valid) return false;
-        for(auto index : indices) if(index >= m_view.elevationCount) return false;
-        return GisMath::TerrainGridTopology::IsPresent(indices, m_view.elevations, m_view.noData);
+        return GisMath::TerrainGridTopology::Detail::IsValidTriangle(m_view, indices);
     }
     template<class Visitor>
     bool ForEachTriangle(Visitor&& visitor) const
     {
         if(!m_valid) return false;
-        GisMath::TerrainGridTopology::ForEachTriangle(m_view.layout.columns, m_view.layout.rows,
-            [&](std::uint32_t col, std::uint32_t row, unsigned half,
-                const GisMath::TerrainGridTopology::Triangle& indices)
-            {
-                visitor(col, row, half, indices,
-                    GisMath::TerrainGridTopology::IsPresent(indices, m_view.elevations, m_view.noData));
-            });
+        GisMath::TerrainGridTopology::Detail::VisitTriangles(
+            m_view.layout.columns, m_view.layout.rows, m_view, visitor);
         return true;
     }
 private:
@@ -139,41 +133,26 @@ private:
     {
         if(!ValidLayout(view.layout) || !view.elevations ||
            std::uint64_t(view.layout.columns) * view.layout.rows != view.elevationCount) return false;
-        if(view.noData && std::isinf(*view.noData)) return false;
-        for(std::size_t i = 0; i < view.elevationCount; ++i)
-            if(!GisMath::TerrainGridTopology::IsMissing(view.elevations[i], view.noData) &&
-               !std::isfinite(view.elevations[i])) return false;
-        return true;
+        return GisMath::TerrainGridTopology::Detail::ValidateSamples(view) == GisMath::TerrainGridError::None;
     }
     const GridView& m_view;
     bool m_valid;
 };
-inline Status Validate(const Survey& survey, const Domain& domain, const Grid& grid, std::string& error)
+inline Status ValidateSpace(const Survey& survey, const Domain& domain, const Grid& grid,
+    std::string& error, bool firstSurvey)
 {
-    if(!Hydrology::Detail::ValidSourceIdentity(survey.source) ||
-       !Hydrology::Detail::ValidDomainIdentity(domain))
-    { error = "Explicit project/source/boundary/area identities and positive versions are required"; return Status::InvalidInput; }
     if(survey.source.horizontalCrs != HorizontalCrs ||
        survey.grid.layout.horizontalCrs != survey.source.horizontalCrs ||
-       domain.layout.horizontalCrs != survey.source.horizontalCrs ||
-       survey.grid.layout.horizontalUnit != HorizontalUnit || domain.layout.horizontalUnit != HorizontalUnit ||
+       survey.grid.layout.horizontalUnit != HorizontalUnit ||
        survey.source.verticalDatum != "NAVD88" || survey.source.elevationUnit != "Foot_US" ||
-       domain.areaUnit != "m2")
+       (firstSurvey && (domain.layout.horizontalCrs != survey.source.horizontalCrs ||
+        domain.layout.horizontalUnit != HorizontalUnit || domain.areaUnit != "m2")))
     { error = "Only NAD83_UTM15N_Foot_US, explicit horizontal Foot_US, NAVD88, elevation Foot_US and confirmed horizontal m2 areas are supported"; return Status::Incompatible; }
-    if(!grid.IsValid() || !ValidLayout(domain.layout))
+    if(!grid.IsValid() || (firstSurvey && !ValidLayout(domain.layout)))
     { error = "Invalid projected grid/domain geometry, samples or NoData semantics"; return Status::InvalidInput; }
     if(survey.source.projectId != domain.projectId || !SameLayout(survey.grid.layout, domain.layout))
     { error = "Survey project and exact projected layout must match the common domain"; return Status::Incompatible; }
-    return Hydrology::Detail::ValidateAreas(domain, error);
-}
-inline void Fail(StorageResult& result, Status status, const std::string& error)
-{
-    result.status = status; result.error = error; result.coverage = {}; result.points.clear();
-}
-inline void Fail(ChangeResult& result, Status status, const std::string& error)
-{
-    result.status = status; result.error = error; result.coverage = {};
-    result.covered.reset(); result.vertexChangeM.clear(); result.indices.clear();
+    return Status::Complete;
 }
 }
 
@@ -207,65 +186,24 @@ inline std::optional<Layout> FromNorthUpGeoTransform(std::uint32_t columns, std:
 inline StorageResult Storage(const Survey& survey, const Domain& domain, const Levels& levels)
 {
     StorageResult result;
-    result.current = survey.source; result.layout = domain.layout;
-    result.metadata.domain = domain; result.metadata.currentLayout = survey.grid.layout;
-    result.metadata.currentNoData = survey.grid.noData; result.metadata.waterLevels = levels;
-    const Detail::Grid grid(survey.grid);
-    const auto valid = Detail::Validate(survey, domain, grid, result.error);
-    if(valid != Status::Complete) { Detail::Fail(result, valid, result.error); return result; }
-    if(levels.projectId.empty() || levels.sourceId.empty() || levels.version == 0 || levels.values.empty())
-    { Detail::Fail(result, Status::InvalidInput, "Explicit water-level identity/version and at least one level required"); return result; }
-    if(levels.projectId != domain.projectId || levels.verticalDatum != survey.source.verticalDatum ||
-       levels.unit != "Foot_US")
-    { Detail::Fail(result, Status::Incompatible, "Water levels must use the same project, NAVD88 datum and explicit Foot_US"); return result; }
-    std::vector<double> levelsM;
-    levelsM.reserve(levels.values.size());
-    for(double level : levels.values)
-    {
-        if(!std::isfinite(level))
-        { Detail::Fail(result, Status::InvalidInput, "Every requested water level must be finite"); return result; }
-        levelsM.push_back(level * FootUSInMetres);
-    }
-    std::vector<Hydrology::Detail::Face> faces;
-    if(!Hydrology::Detail::PrepareFaces(grid, domain, static_cast<const Detail::Grid*>(nullptr),
-        faces, result.coverage))
-    { Detail::Fail(result, Status::NumericError, "Coverage area accumulation overflow"); return result; }
-    result.status = Hydrology::Detail::CoverageStatus(result.coverage);
-    if(result.status == Status::EmptyBoundary || result.status == Status::NoCoverage) return result;
+    result.metadata.currentLayout = survey.grid.layout;
     // NoData was tested on ORIGINAL values by Grid and PrepareFaces.
     // This accessor is invoked only for vertices of valid included faces.
-    if(!Hydrology::Detail::AccumulateStorage(faces, levelsM,
+    Hydrology::Detail::StorageWorkflow<Detail::Grid>(result, survey, domain, levels, Detail::ValidateSpace,
         [&](std::uint32_t index) { return survey.grid.elevations[index] * FootUSInMetres; },
-        result.points, result.error))
-        Detail::Fail(result, Status::NumericError, result.error);
+        "Foot_US", "Water levels must use the same project, NAVD88 datum and explicit Foot_US", FootUSInMetres);
     return result;
 }
 
 inline ChangeResult Compare(const Survey& previous, const Survey& current, const Domain& domain)
 {
     ChangeResult result;
-    result.previous = previous.source; result.current = current.source; result.layout = domain.layout;
-    result.metadata.domain = domain;
     result.metadata.previousLayout = previous.grid.layout; result.metadata.currentLayout = current.grid.layout;
-    result.metadata.previousNoData = previous.grid.noData; result.metadata.currentNoData = current.grid.noData;
-    const Detail::Grid oldGrid(previous.grid), newGrid(current.grid);
-    auto valid = Detail::Validate(previous, domain, oldGrid, result.error);
-    if(valid == Status::Complete) valid = Detail::Validate(current, domain, newGrid, result.error);
-    if(valid != Status::Complete) { Detail::Fail(result, valid, result.error); return result; }
-    if(previous.source.sourceId == current.source.sourceId && current.source.version <= previous.source.version)
-    { Detail::Fail(result, Status::StaleSource, "A later survey of the same source must have a strictly larger version"); return result; }
-    std::vector<Hydrology::Detail::Face> faces;
-    if(!Hydrology::Detail::PrepareFaces(newGrid, domain, &oldGrid, faces, result.coverage))
-    { Detail::Fail(result, Status::NumericError, "Common coverage area accumulation overflow"); return result; }
-    result.status = Hydrology::Detail::CoverageStatus(result.coverage);
-    if(result.status == Status::EmptyBoundary || result.status == Status::NoCoverage) return result;
     // Convert each valid original elevation before subtraction, never a
     // NoData marker or an unscaled difference that could overflow first.
-    if(!Hydrology::Detail::AccumulateChange(faces, current.grid.elevationCount,
+    Hydrology::Detail::CompareWorkflow<Detail::Grid>(result, previous, current, domain, Detail::ValidateSpace,
         [&](std::uint32_t index) { return previous.grid.elevations[index] * FootUSInMetres; },
-        [&](std::uint32_t index) { return current.grid.elevations[index] * FootUSInMetres; },
-        result.covered, result.vertexChangeM, result.indices, result.error))
-        Detail::Fail(result, Status::NumericError, result.error);
+        [&](std::uint32_t index) { return current.grid.elevations[index] * FootUSInMetres; });
     return result;
 }
 }

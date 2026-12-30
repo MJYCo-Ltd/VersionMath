@@ -24,9 +24,10 @@
 
 - [TriangleMesh.h](../../Inc/Math/TriangleMesh.h) 提供 `Math::IntersectLineTriangle`、`Math::IntersectRayTriangle` 和 `Math::TriangleMeshIndex`。直线相交返回有符号参数，接受正值、零和负值，未命中时不写输出。射线和索引查询复用该判定，另按起点和最近距离筛选。射线为 `origin + t * direction`，调用前将 `nearest` 设为正无穷或已有上界。命中时更新为更小的参数 t，失败时保持原值。只有方向为单位向量时 t 才表示长度。`RayTriangleTolerance` 可指定行列式的相对或绝对阈值、边界容差和起点排除区间。
 - `TriangleMeshIndex::Build` 按三角形构造包围盒树，只保存索引结构。顶点须可用下标读取三个有限分量，索引为三个一组的零基 `uint32_t`。空输入或非法索引会使该树无可用面。`Intersect` 需传入构建时的同一组顶点和索引。即使数量相同，内容变化后也应重新建树。构建与查询不得并发修改同一份缓冲区。
-- [SimplePolygon.h](../../Inc/Math/SimplePolygon.h) 的 `Math::TriangulateSimplePolygon` 接受局部米制双精度单环，返回清理后的顶点和以这些顶点为准的三角索引。支持简单凹环、两种绕序、竖直面和可选闭合点。主平面投影后先处理重复和共线顶点，再检查退化、折返与自交，最后耳切。失败清空输出。内环及折叠曲面不在支持范围内。该接口不计算测地面积或土方量。
+- `TriangleMeshIndex::Intersect` 每条射线只校验一次起点、方向和方向长度。候选面仍检查索引和顶点，与单面射线入口共用起点阈值及最近距离判定。树按面数对半划分，每个叶节点最多 8 面。深度优先遍历每层最多保留一个待访问的兄弟节点，使用容量为 `size_t` 有效位数的局部栈，查询间不共享可变状态。
+- [SimplePolygon.h](../../Inc/Math/SimplePolygon.h) 的 `Math::TriangulateSimplePolygon` 接受局部米制双精度单环，返回清理后的顶点和以这些顶点为准的三角索引。支持简单凹环、两种绕序、竖直面和可选闭合点。先清除相邻重复点，再投影一次。清理共线点时同步删除对应的三维点和投影点。检查非邻接边相交与端点接触时复用同一组有向面积，最后用耳切法剖分。失败清空输出。内环及折叠曲面不在支持范围内。该接口不计算测地面积或土方量。
 
-[三角网检查](TriangleMeshCheck.cpp)和[多边形检查](SimplePolygonCheck.cpp)通过[地形定向回归入口](../GisMath/README.md#地形定向回归)一起运行。
+[三角网检查](TriangleMeshCheck.cpp)和[多边形检查](SimplePolygonCheck.cpp)通过[地形定向回归入口](../GisMath/README.md#地形定向回归)一起运行。 回归用逐面射线查询核对索引在共边、顶点、斜射和有限距离上界下的最近命中，并检查非相邻边接触和共线重叠时输出清空。
 
 ## 常见调用路径
 

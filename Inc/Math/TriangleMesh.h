@@ -40,22 +40,21 @@ inline double Dot(const Point& a, const Point& b)
 { return a[0]*b[0] + a[1]*b[1] + a[2]*b[2]; }
 inline double Length(const Point& v)
 { return std::hypot(v[0], v[1], v[2]); }
-}
-
-// An infinite line accepts positive, zero and negative parameters. Failure
-// leaves parameter unchanged, including outside-face and degenerate inputs.
-template<class Vertex>
-inline bool IntersectLineTriangle(const std::array<double, 3>& origin,
-    const std::array<double, 3>& direction, const Vertex& first, const Vertex& second,
-    const Vertex& third, double& parameter, const TriangleTolerance& tolerance = {})
+inline double QueryDirectionLength(const Point& origin, const Point& direction, const TriangleTolerance& tolerance)
 {
-    using namespace TriangleMeshDetail;
-    const auto a = PointOf(first), b = PointOf(second), c = PointOf(third);
-    if(!Finite(origin) || !Finite(direction) || !Finite(a) || !Finite(b) || !Finite(c) ||
+    if(!Finite(origin) || !Finite(direction) ||
        !std::isfinite(tolerance.determinant) || tolerance.determinant < 0.0 ||
-       !std::isfinite(tolerance.edge) || tolerance.edge < 0.0) return false;
-    const double directionLength = Length(direction);
-    if(!std::isfinite(directionLength) || directionLength == 0.0) return false;
+       !std::isfinite(tolerance.edge) || tolerance.edge < 0.0) return 0.0;
+    const double length = Length(direction);
+    return std::isfinite(length) ? length : 0.0;
+}
+template<class Vertex>
+inline bool IntersectTriangle(const Point& origin, const Point& direction,
+    const Vertex& first, const Vertex& second, const Vertex& third,
+    double directionLength, double& parameter, const TriangleTolerance& tolerance)
+{
+    const auto a = PointOf(first), b = PointOf(second), c = PointOf(third);
+    if(!Finite(a) || !Finite(b) || !Finite(c)) return false;
     const auto e1 = Subtract(b, a), e2 = Subtract(c, a), p = Cross(direction, e2);
     const double determinant = Dot(e1, p);
     const double threshold = tolerance.relativeDeterminant
@@ -71,6 +70,32 @@ inline bool IntersectLineTriangle(const std::array<double, 3>& origin,
     parameter = distance;
     return true;
 }
+template<class Vertex>
+inline bool IntersectRay(const Point& origin, const Point& direction,
+    const Vertex& first, const Vertex& second, const Vertex& third,
+    double directionLength, double& nearest, const RayTriangleTolerance& tolerance)
+{
+    double distance;
+    if(!IntersectTriangle(origin, direction, first, second, third,
+        directionLength, distance, tolerance) ||
+       (tolerance.includeMinimumDistance ? distance < tolerance.minimumDistance : distance <= tolerance.minimumDistance) ||
+       distance >= nearest) return false;
+    nearest = distance;
+    return true;
+}
+}
+
+// An infinite line accepts positive, zero and negative parameters. Failure
+// leaves parameter unchanged, including outside-face and degenerate inputs.
+template<class Vertex>
+inline bool IntersectLineTriangle(const std::array<double, 3>& origin,
+    const std::array<double, 3>& direction, const Vertex& first, const Vertex& second,
+    const Vertex& third, double& parameter, const TriangleTolerance& tolerance = {})
+{
+    const double directionLength = TriangleMeshDetail::QueryDirectionLength(origin, direction, tolerance);
+    return directionLength != 0.0 && TriangleMeshDetail::IntersectTriangle(
+        origin, direction, first, second, third, directionLength, parameter, tolerance);
+}
 
 template<class Vertex>
 inline bool IntersectRayTriangle(const std::array<double, 3>& origin,
@@ -79,12 +104,10 @@ inline bool IntersectRayTriangle(const std::array<double, 3>& origin,
 {
     if(std::isnan(nearest) || nearest < 0.0 ||
        !std::isfinite(tolerance.minimumDistance) || tolerance.minimumDistance < 0.0) return false;
-    double distance;
-    if(!IntersectLineTriangle(origin, direction, first, second, third, distance, tolerance) ||
-       (tolerance.includeMinimumDistance ? distance < tolerance.minimumDistance : distance <= tolerance.minimumDistance) ||
-       distance >= nearest) return false;
-    nearest = distance;
-    return true;
+    const double directionLength = TriangleMeshDetail::QueryDirectionLength(origin, direction, tolerance);
+    if(directionLength == 0.0) return false;
+    return TriangleMeshDetail::IntersectRay(origin, direction, first, second, third,
+        directionLength, nearest, tolerance);
 }
 
 // Owns only topology acceleration, never a duplicate vertex/index buffer.
@@ -110,22 +133,27 @@ public:
         const std::array<double, 3>& origin, const std::array<double, 3>& direction, double& nearest) const
     {
         using namespace TriangleMeshDetail;
-        const double directionLength = Length(direction);
+        const RayTriangleTolerance tolerance;
+        const double directionLength = QueryDirectionLength(origin, direction, tolerance);
         if(m_tree.empty() || vertices.size() != m_vertexCount || indices.size() != m_indexCount ||
-           !Finite(origin) || !Finite(direction) || !std::isfinite(directionLength) || directionLength == 0.0 ||
+           directionLength == 0.0 ||
            std::isnan(nearest) || nearest < 0.0) return false;
-        std::vector<std::size_t> stack{0};
+        // Midpoint splits stop at <=8 faces; DFS holds one sibling per level
+        // plus the current node, so size_t's value bits bound the stack size.
+        std::array<std::size_t, std::numeric_limits<std::size_t>::digits> stack;
+        std::size_t stackSize = 1;
+        stack[0] = 0;
         bool found = false;
-        while(!stack.empty())
+        while(stackSize != 0)
         {
-            const auto& branch = m_tree[stack.back()]; stack.pop_back();
+            const auto& branch = m_tree[stack[--stackSize]];
             double low = 0.0, high = nearest;
             for(int axis = 0; axis < 3; ++axis)
             {
                 // Barycentric edge slack can extend a face beyond its bounds.
                 // Scale that slack with the box, plus coordinate-rounding error;
                 // no physical length unit is assumed by this index.
-                const double padding = 2.0 * RayTriangleTolerance{}.edge * (branch.maximum[axis] - branch.minimum[axis]) +
+                const double padding = 2.0 * tolerance.edge * (branch.maximum[axis] - branch.minimum[axis]) +
                     16.0 * std::numeric_limits<double>::epsilon() *
                     std::max(std::abs(branch.minimum[axis]), std::abs(branch.maximum[axis]));
                 const double minimum = branch.minimum[axis] - padding, maximum = branch.maximum[axis] + padding;
@@ -139,9 +167,10 @@ public:
                     if(a > b) std::swap(a, b);
                     low = std::max(low, a); high = std::min(high, b);
                 }
+                if(high < low) break;
             }
             if(high < low) continue;
-            if(branch.left != 0) { stack.push_back(branch.left); stack.push_back(branch.right); }
+            if(branch.left != 0) { stack[stackSize++] = branch.left; stack[stackSize++] = branch.right; }
             else for(auto i = branch.begin; i < branch.end; ++i)
             {
                 const auto offset = m_triangles[i] * 3;
@@ -149,7 +178,8 @@ public:
                 // A caller may have replaced its index buffer since Build.
                 // Such input must never dereference an invalid vertex.
                 if(a >= vertices.size() || b >= vertices.size() || c >= vertices.size()) continue;
-                if(IntersectRayTriangle(origin, direction, vertices[a], vertices[b], vertices[c], nearest)) found = true;
+                if(IntersectRay(origin, direction, vertices[a], vertices[b], vertices[c],
+                    directionLength, nearest, tolerance)) found = true;
             }
         }
         return found;

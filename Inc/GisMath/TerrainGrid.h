@@ -25,7 +25,7 @@ inline bool IsMissing(double value, const std::optional<double>& marker)
 inline bool IsPresent(const Triangle& triangle, const double* elevations,
     const std::optional<double>& marker)
 {
-    return std::all_of(triangle.begin(), triangle.end(),
+    return !marker || std::all_of(triangle.begin(), triangle.end(),
         [&](std::uint32_t index) { return !IsMissing(elevations[index], marker); });
 }
 inline std::array<Triangle, 2> CellTriangles(std::uint32_t northWest, std::uint32_t columns)
@@ -64,6 +64,48 @@ enum class TerrainGridError
 {
     None, Dimensions, SampleCount, Geometry, NoDataMarker, Elevation
 };
+namespace TerrainGridTopology
+{
+namespace Detail
+{
+template<class View>
+TerrainGridError ValidateSamples(const View& view)
+{
+    if(view.noData && std::isinf(*view.noData)) return TerrainGridError::NoDataMarker;
+    for(std::size_t i = 0; i < view.elevationCount; ++i)
+        if(!std::isfinite(view.elevations[i]) && !IsMissing(view.elevations[i], view.noData))
+            return TerrainGridError::Elevation;
+    return TerrainGridError::None;
+}
+template<class View>
+bool IsValidTriangle(const View& view, const Triangle& indices)
+{
+    for(auto index : indices) if(index >= view.elevationCount) return false;
+    return IsPresent(indices, view.elevations, view.noData);
+}
+template<class View, class Visitor>
+void VisitTriangles(std::uint32_t columns, std::uint32_t rows, const View& view, Visitor&& visitor)
+{
+    if(!view.noData)
+    {
+        ForEachTriangle(columns, rows, [&](std::uint32_t col, std::uint32_t row, unsigned half,
+            const Triangle& triangle) { visitor(col, row, half, triangle, true); });
+        return;
+    }
+    bool diagonalPresent = false;
+    ForEachTriangle(columns, rows, [&](std::uint32_t col, std::uint32_t row, unsigned half,
+        const Triangle& triangle)
+    {
+        if(half == 0)
+            diagonalPresent = !IsMissing(view.elevations[triangle[0]], view.noData) &&
+                !IsMissing(view.elevations[triangle[2]], view.noData);
+        const auto corner = triangle[half == 0 ? 1 : 2];
+        visitor(col, row, half, triangle,
+            diagonalPresent && !IsMissing(view.elevations[corner], view.noData));
+    });
+}
+}
+}
 enum class TerrainGridStatus
 {
     Valid, OutsideCoverage, NoData, InvalidCoordinate, InvalidGrid
@@ -97,6 +139,11 @@ public:
     {
         std::vector<std::uint32_t> indices;
         if(!IsValid()) return indices;
+        if(!m_view.noData)
+        {
+            const auto count = std::uint64_t(m_view.columns - 1) * (m_view.rows - 1) * 6;
+            if(count <= indices.max_size()) indices.reserve(std::size_t(count));
+        }
         ForEachTriangle([&](std::uint32_t, std::uint32_t, unsigned,
             const std::array<std::uint32_t, 3>& triangle, bool valid)
         {
@@ -112,20 +159,14 @@ public:
     bool ForEachTriangle(Visitor&& visitor) const
     {
         if(!IsValid()) return false;
-        TerrainGridTopology::ForEachTriangle(m_view.columns, m_view.rows,
-            [&](std::uint32_t col, std::uint32_t row, unsigned half,
-                const TerrainGridTopology::Triangle& triangle)
-            {
-                visitor(col, row, half, triangle, ValidTriangle(triangle));
-            });
+        TerrainGridTopology::Detail::VisitTriangles(m_view.columns, m_view.rows, m_view, visitor);
         return true;
     }
 
     bool IsValidTriangle(const std::array<std::uint32_t, 3>& indices) const
     {
         if(!IsValid()) return false;
-        for(auto index : indices) if(index >= m_view.elevationCount) return false;
-        return ValidTriangle(indices);
+        return TerrainGridTopology::Detail::IsValidTriangle(m_view, indices);
     }
     TerrainGridSample Sample(double longitudeDegrees, double latitudeDegrees) const
     {
@@ -145,21 +186,26 @@ public:
         if(x < -toleranceX || y < -toleranceY ||
            x > m_view.columns - 1 + toleranceX || y > m_view.rows - 1 + toleranceY)
         { sample.status = TerrainGridStatus::OutsideCoverage; return sample; }
-        if(std::abs(x - std::round(x)) <= toleranceX) x = std::round(x);
-        if(std::abs(y - std::round(y)) <= toleranceY) y = std::round(y);
         x = std::clamp(x, 0.0, double(m_view.columns - 1));
         y = std::clamp(y, 0.0, double(m_view.rows - 1));
+        // Nonnegative coordinates truncate to their cell; snap to either end
+        // with the same tolerance, retaining the cell for all later lookups.
+        auto column = std::int64_t(x), row = std::int64_t(y);
+        if(x - double(column) <= toleranceX) x = double(column);
+        else if(double(column + 1) - x <= toleranceX) x = double(++column);
+        if(y - double(row) <= toleranceY) y = double(row);
+        else if(double(row + 1) - y <= toleranceY) y = double(++row);
         sample.status = TerrainGridStatus::NoData;
         // Valid isolated survey vertices remain queryable, but create no face.
-        if(x == std::floor(x) && y == std::floor(y))
+        if(x == double(column) && y == double(row))
         {
-            const double value = m_view.elevations[std::size_t(y) * m_view.columns + std::size_t(x)];
+            const double value = m_view.elevations[std::size_t(row) * m_view.columns + std::size_t(column)];
             if(IsMissing(value, m_view.noData)) return sample;
             sample.status = TerrainGridStatus::Valid;
             sample.height = value;
             return sample;
         }
-        const auto column = std::int64_t(std::floor(x)), row = std::int64_t(std::floor(y));
+        const double diagonalTolerance = toleranceX + toleranceY;
         for(auto r : {row, row - 1})
             for(auto c : {column, column - 1})
             {
@@ -170,7 +216,6 @@ public:
                     std::uint32_t(r) * m_view.columns + std::uint32_t(c), m_view.columns);
                 for(int half = 0; half < 2; ++half)
                 {
-                    const double diagonalTolerance = toleranceX + toleranceY;
                     if((half == 0 && v + diagonalTolerance < u) ||
                        (half == 1 && v > u + diagonalTolerance)) continue;
                     const auto& indices = triangles[half];
@@ -181,7 +226,8 @@ public:
                     // A shared diagonal can differ by subtraction rounding.
                     for(auto& weight : weights) weight = std::max(0.0, weight);
                     const double total = weights[0] + weights[1] + weights[2];
-                    for(auto& weight : weights) weight /= total;
+                    if(total != 1.0)
+                        for(auto& weight : weights) weight /= total;
                     sample.status = TerrainGridStatus::Valid;
                     sample.height = weights[0] * m_view.elevations[indices[0]] +
                         weights[1] * m_view.elevations[indices[1]] +
@@ -219,11 +265,7 @@ private:
            view.longitudeStep <= 0.0 || view.latitudeStep <= 0.0 ||
            east <= view.westCenter || north <= view.southCenter)
             return TerrainGridError::Geometry;
-        if(view.noData && std::isinf(*view.noData)) return TerrainGridError::NoDataMarker;
-        for(std::size_t i = 0; i < view.elevationCount; ++i)
-            if(!IsMissing(view.elevations[i], view.noData) && !std::isfinite(view.elevations[i]))
-                return TerrainGridError::Elevation;
-        return TerrainGridError::None;
+        return TerrainGridTopology::Detail::ValidateSamples(view);
     }
     TerrainGridView m_view;
     TerrainGridError m_error{TerrainGridError::Dimensions};
