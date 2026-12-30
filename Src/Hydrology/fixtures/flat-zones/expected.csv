@@ -1,0 +1,7 @@
+kind,level_m,water_area_m2,volume_m3,deposition_m3,erosion_m3,net_m3
+storage,-2,0,0,,,
+storage,-1,400,400,,,
+storage,0,400,800,,,
+storage,1,400,1200,,,
+storage,2,700,1900,,,
+change,,,,600,400,200

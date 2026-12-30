@@ -48,3 +48,5 @@ SOURCES += \
 HEADERS += \
     Inc/VectorMatrix3.h \
     Inc/tlsf.h
+
+HEADERS += ../../Inc/Math/SimplePolygon.h ../../Inc/Math/TriangleMesh.h ../../Inc/Math/CompensatedSum.h

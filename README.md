@@ -8,6 +8,7 @@ VersionMath 是一组用 C、C++ 实现的数学、地理和卫星计算库。�
 | --- | --- | --- |
 | 做向量、矩阵和姿态运算，插值或积分 | [Math](Src/Math/README.md) | [VecMat.h](Inc/Math/VecMat.h)、[YPRAngle.h](Inc/Math/YPRAngle.h)、[Intpol.h](Inc/Math/Intpol.h) |
 | 转换经纬高、计算地面距离、方位和仰角 | [GisMath](Src/GisMath/README.md) | [GisMath.h](Inc/GisMath/GisMath.h) |
+| 计算有效水面面积、静态几何库容和两期冲淤 | [Hydrology](Src/Hydrology/README.md) | [Volumes.h](Inc/Hydrology/Volumes.h)、[数值回归](Src/Hydrology/VolumesCheck.pro) |
 | 换算时间和参考系，传播轨道，查询日月位置或计算摄动力 | [Satellite](Src/Satellite/README.md) | [TimeSys.h](Inc/Satellite/TimeSys.h)、[CoorSys.h](Inc/Satellite/CoorSys.h)、[Kepler.h](Inc/Satellite/Kepler.h)、[SGP4.h](Inc/Satellite/SGP4.h) |
 | 生成轨迹和星座，判断可见性、计算覆盖范围或定位精度因子 | [SatelliteToolKit](Src/SatelliteToolKit/README.md) | [数据结构](Inc/SatelliteToolKit/SatelliteToolKit_TypeDef.h)、[任务接口](Inc/SatelliteToolKit/SatelliteToolKit.h) |
 | 找调用示例、数值基准和回归用例 | [TestSTK](Src/TestSTK/README.md) | [main.cpp](Src/TestSTK/Src/main.cpp)、[Regression.cpp](Src/TestSTK/Src/Regression.cpp) |
@@ -33,6 +34,7 @@ flowchart TD
 
 - **Math** 统一编译 SOFA，提供向量、矩阵、旋转和数值计算。其他模块通过 Math 使用 SOFA。
 - **GisMath** 管理测地椭球，把地理坐标、地固坐标和站心方向联系起来。
+- **Hydrology** 以 C++17 头文件复用 GisMath 的格网和 Math 的补偿求和，独立测试，不增加动态库链接。
 - **Satellite** 管理时间、天文数据及轨道模型。它使用 Math 做运算，也使用 GisMath 求卫星所在位置的经纬高，例如计算大气密度时所需的高度。
 - **SatelliteToolKit** 组合前三个库，把某个时刻的状态扩展成轨迹，并计算卫星与地面站或其他卫星的几何关系。
 
