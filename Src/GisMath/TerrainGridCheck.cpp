@@ -59,6 +59,16 @@ int CheckTerrainGrid()
         check(std::abs(grid.Height(110.00050000000001, 30.0005) - 5) < 1e-7, "double diagonal cancellation tolerance");
     }
     {
+        const std::vector<double> heights{-10, -9999, 10, 20};
+        const GisMath::TerrainGrid grid(viewOf(heights));
+        check(grid.BuildIndices() == std::vector<std::uint32_t>{0, 2, 3},
+            "missing NE corner preserves only the SW face");
+        check(grid.Sample(110.00075, 30.00075).status == GisMath::TerrainGridStatus::NoData &&
+            std::abs(grid.Height(110.00025, 30.00025) - 7.5) < 1e-7 &&
+            std::abs(grid.Height(110.0005, 30.0005) - 5) < 1e-7,
+            "missing NE face leaves SW interior and shared diagonal queryable");
+    }
+    {
         const std::vector<double> heights{-9999, 0, -9999, -9999};
         const GisMath::TerrainGrid grid(viewOf(heights));
         check(grid.BuildIndices().empty(), "isolated point creates no face");
@@ -248,6 +258,44 @@ int CheckTerrainGrid()
         }
     }
     {
+        // In north-first normalized coordinates this plane is h = x + y.
+        // Only the tiny exact binary step reaches the 0.001-cell axis cap.
+        const std::vector<double> heights{0, 1, 1, 2};
+        for(double step : {1.0,std::ldexp(1.0,-42)})
+        {
+            const GisMath::TerrainGrid grid({2,2,0,0,step,step,heights.data(),heights.size(),std::nullopt});
+            check(grid.IsValid(), "ordinary and tiny binary steps define valid tolerance comparison grids");
+            for(double distance : {0.0005,0.0015})
+                for(unsigned axis = 0; axis < 2; ++axis) for(bool upper : {false,true})
+                {
+                    const bool snaps = step < 1 && distance < 0.001;
+                    const double coordinate = upper ? 1-distance : distance;
+                    const double expectedCoordinate = snaps ? (upper ? 1.0 : 0.0) : coordinate;
+                    const auto inside = grid.Sample((axis == 0 ? coordinate : .5)*step,
+                        (axis == 1 ? coordinate : .5)*step);
+                    const double expectedHeight = axis == 0 ? .5+expectedCoordinate : 1.5-expectedCoordinate;
+                    check(inside.status == GisMath::TerrainGridStatus::Valid &&
+                        std::abs(inside.height-expectedHeight) < 1e-12,
+                        "axis snapping uses actual tolerance: only tiny-step 0.0005-cell offsets snap");
+                    const double outsideCoordinate = upper ? 1+distance : -distance;
+                    const auto outside = grid.Sample((axis == 0 ? outsideCoordinate : .5)*step,
+                        (axis == 1 ? outsideCoordinate : .5)*step);
+                    if(snaps)
+                        check(outside.status == GisMath::TerrainGridStatus::Valid &&
+                            std::abs(outside.height-expectedHeight) < 1e-12,
+                            "tiny-step rounding tolerance clamps either outer end on both axes");
+                    else
+                        check(outside.status == GisMath::TerrainGridStatus::OutsideCoverage && std::isnan(outside.height),
+                            "outer offsets beyond actual axis tolerance remain outside coverage");
+                }
+        }
+        const std::vector<double> missingNE{0, -9999, 1, 2};
+        const GisMath::TerrainGrid grid({2,2,0,0,1,1,missingNE.data(),missingNE.size(),-9999});
+        const auto missing = grid.Sample(.5005,.5);
+        check(missing.status == GisMath::TerrainGridStatus::NoData && std::isnan(missing.height),
+            "ordinary-step NE interior 0.0005 cell beyond diagonal cannot borrow the SW face using tolerance cap");
+    }
+    {
         const std::vector<double> heights(4, 0);
         auto view = viewOf(heights);
         view.westCenter = view.southCenter = 0;
@@ -326,28 +374,43 @@ bool RunPolygonBenchmark(const char* name, const CheckBenchmark::Options& option
         return result;
     },[&](const auto& result) { return PolygonValues(result,options.size); });
 }
-bool BenchmarkTerrain(const CheckBenchmark::Options& options)
+enum class SampleQueries { SouthWest, NorthEast, Edges, Vertices };
+std::vector<std::array<double,2>> BenchmarkSampleQueries(unsigned n, SampleQueries kind)
 {
-    using CheckBenchmark::Values;
-    using Point = std::array<double,3>;
-    const auto n = options.size;
-    std::vector<Point> vertices;
-    const auto heights = BenchmarkHeights(n,true,&vertices);
-    const GisMath::TerrainGrid grid({n,n,110,30,.0001,.0001,heights.data(),heights.size(),-9999});
-    if(!grid.IsValid()) return false;
     std::vector<std::array<double,2>> queries;
+    if(kind == SampleQueries::Vertices)
+    {
+        for(unsigned row = 0; row < n; ++row) for(unsigned col = 0; col < n; ++col)
+            queries.push_back({double(col),double(n-1-row)});
+        return queries;
+    }
     for(unsigned row = 0; row+1 < n; ++row) for(unsigned col = 0; col+1 < n; ++col)
-        queries.push_back({col+.25, n-1-row-.75});
-    const auto sample = [&]()
     {
-        std::vector<GisMath::TerrainGridSample> result;
-        result.reserve(queries.size());
-        for(const auto& q : queries) result.push_back(grid.Sample(110+q[0]*.0001,30+q[1]*.0001));
-        return result;
-    };
-    bool ok = CheckBenchmark::Run("sample", options.repeats, sample, [&](const auto& result)
+        if(kind == SampleQueries::SouthWest) queries.push_back({col+.25, n-1-row-.75});
+        else if(kind == SampleQueries::NorthEast) queries.push_back({col+.75, n-1-row-.25});
+        else
+        {
+            queries.push_back({col+.5,n-1-row-.5}); // Shared NW-SE diagonal.
+            queries.push_back({col+1.,n-1-row-.5}); // Vertical cell edge.
+            queries.push_back({col+.5,double(n-2-row)}); // Horizontal cell edge.
+        }
+    }
+    return queries;
+}
+std::vector<GisMath::TerrainGridSample> BenchmarkSample(const GisMath::TerrainGrid& grid,
+    const std::vector<std::array<double,2>>& queries)
+{
+    std::vector<GisMath::TerrainGridSample> result;
+    result.reserve(queries.size());
+    for(const auto& q : queries) result.push_back(grid.Sample(110+q[0]*.0001,30+q[1]*.0001));
+    return result;
+}
+bool RunSampleBenchmark(const char* name, int repeats, const GisMath::TerrainGrid& grid,
+    const std::vector<std::array<double,2>>& queries)
+{
+    return CheckBenchmark::Run(name,repeats,[&]() { return BenchmarkSample(grid,queries); },[&](const auto& result)
     {
-        Values values;
+        CheckBenchmark::Values values;
         values.Require(result.size() == queries.size());
         values.Add(double(result.size()));
         std::size_t valid = 0;
@@ -361,11 +424,41 @@ bool BenchmarkTerrain(const CheckBenchmark::Options& options)
         values.Require(valid > 0);
         return values;
     });
+}
+bool BenchmarkTerrainSampling(const CheckBenchmark::Options& options)
+{
+    const auto n = options.size;
+    const auto heights = BenchmarkHeights(n,true);
+    const GisMath::TerrainGrid grid({n,n,110,30,.0001,.0001,heights.data(),heights.size(),-9999});
+    if(!grid.IsValid()) return false;
+    bool ok = RunSampleBenchmark("sample",options.repeats,grid,BenchmarkSampleQueries(n,SampleQueries::SouthWest));
+    ok = RunSampleBenchmark("sample_ne",options.repeats,grid,BenchmarkSampleQueries(n,SampleQueries::NorthEast)) && ok;
+    ok = RunSampleBenchmark("sample_edges",options.repeats,grid,BenchmarkSampleQueries(n,SampleQueries::Edges)) && ok;
+    // The original mask has no missing vertex at size 3. Add one only for
+    // this scenario, after all scenarios using the unchanged original data.
+    auto vertexHeights = heights;
+    vertexHeights[n+1] = -9999;
+    const GisMath::TerrainGrid verticesGrid({n,n,110,30,.0001,.0001,vertexHeights.data(),vertexHeights.size(),-9999});
+    ok = RunSampleBenchmark("sample_vertices",options.repeats,verticesGrid,
+        BenchmarkSampleQueries(n,SampleQueries::Vertices)) && ok;
+    return ok;
+}
+bool BenchmarkTerrain(const CheckBenchmark::Options& options)
+{
+    using CheckBenchmark::Values;
+    using Point = std::array<double,3>;
+    const auto n = options.size;
+    std::vector<Point> vertices;
+    const auto heights = BenchmarkHeights(n,true,&vertices);
+    const GisMath::TerrainGrid grid({n,n,110,30,.0001,.0001,heights.data(),heights.size(),-9999});
+    if(!grid.IsValid()) return false;
+    const auto queries = BenchmarkSampleQueries(n,SampleQueries::SouthWest);
+    bool ok = RunSampleBenchmark("sample",options.repeats,grid,queries);
     const auto indices = grid.BuildIndices();
     ok = RunIndexBenchmark("indices",options.repeats,grid,indices) && ok;
     Math::TriangleMeshIndex mesh;
     mesh.Build(vertices, indices); // Building the acceleration structure is untimed.
-    const auto sampled = sample();
+    const auto sampled = BenchmarkSample(grid,queries);
     ok = CheckBenchmark::Run("ray", options.repeats, [&]()
     {
         std::vector<double> result;
@@ -436,12 +529,14 @@ int main(int argc, char** argv)
     {
         CheckBenchmark::Options options;
         const bool geometry = CheckBenchmark::Parse(argc,argv,options,"--benchmark-geometry");
-        if(!geometry && !CheckBenchmark::Parse(argc,argv,options))
+        const bool sampling = CheckBenchmark::Parse(argc,argv,options,"--benchmark-sampling");
+        if(!geometry && !sampling && !CheckBenchmark::Parse(argc,argv,options))
         {
-            std::fprintf(stderr,"Usage: TerrainCheck [--benchmark [repeats:1..51] [size:3..513] | --benchmark-geometry [repeats:1..51] [size:3..513]]\n");
+            std::fprintf(stderr,"Usage: TerrainCheck [--benchmark | --benchmark-geometry | --benchmark-sampling] [repeats:1..51] [size:3..513]\n");
             return 2;
         }
-        return (geometry ? BenchmarkTerrainGeometry(options) : BenchmarkTerrain(options)) ? 0 : 1;
+        return (geometry ? BenchmarkTerrainGeometry(options) :
+            sampling ? BenchmarkTerrainSampling(options) : BenchmarkTerrain(options)) ? 0 : 1;
     }
     const int terrain = CheckTerrainGrid();
     const int mesh = CheckTriangleMesh();

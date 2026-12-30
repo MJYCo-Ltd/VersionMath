@@ -213,6 +213,33 @@ void CheckNumerics()
 {
     {
         Case c;
+        c.newHeights.assign(4,std::numeric_limits<double>::max());
+        // Every face is dry, but subtracting this finite level still overflows
+        // toward negative infinity and must not be hidden by the dry fast path.
+        const auto result = Hydrology::Storage(c.Survey(true),c.domain,
+            c.Levels({0,-std::numeric_limits<double>::max()}));
+        Check(result.status == Hydrology::Status::NumericError &&
+            result.error == "Water depth subtraction overflow" && result.points.empty() &&
+            result.coverage.boundaryAreaM2 == 0 && result.coverage.validAreaM2 == 0,
+            "all-dry negative depth overflow clears the entire multilevel result");
+    }
+    {
+        Case c;
+        c.domain.cells[0] = {true,std::ldexp(1.0,-1020),1};
+        c.newHeights = {std::ldexp(1.0,540),-9999,std::ldexp(1.0,540),-std::ldexp(1.0,500)};
+        // Only SE is wet. Its similar triangle has each edge shortened by
+        // 1/(1+2^40). Wet area rounds to zero (about 2^-1100), but integrating
+        // depth 2^500 gives the representable volume 2^-600/(3*(1+2^-40)^2).
+        const double edgeCorrection = 1+std::ldexp(1.0,-40);
+        const double expectedVolume = std::ldexp(1.0,-600)/(3*edgeCorrection*edgeCorrection);
+        const auto result = Hydrology::Storage(c.Survey(true),c.domain,c.Levels({0}));
+        Check(result.status == Hydrology::Status::Partial && result.points.size() == 1 &&
+            result.points[0].waterAreaM2 == 0 && result.points[0].volumeM3 > 0 &&
+            Near(result.points[0].volumeM3,expectedVolume),
+            "partly wet area underflow does not erase representable volume");
+    }
+    {
+        Case c;
         c.newHeights.assign(4, -1e308); c.domain.cells[0] = {true, 1e-308, 1e-308};
         const auto result = Hydrology::Storage(c.Survey(true), c.domain, c.Levels({0}));
         Check(result.status == Hydrology::Status::Complete && result.points.size() == 1 &&
@@ -1031,7 +1058,7 @@ CheckBenchmark::Values BenchmarkChangeValues(const Result& result, std::size_t v
     }
     return values;
 }
-bool BenchmarkVolumes(const CheckBenchmark::Options& options)
+bool BenchmarkVolumes(const CheckBenchmark::Options& options, bool storageOnly = false)
 {
     Case geographic;
     ProjectedCase projected;
@@ -1073,38 +1100,60 @@ bool BenchmarkVolumes(const CheckBenchmark::Options& options)
     const auto projectedBefore = projected.Survey(false), projectedAfter = projected.Survey(true);
     const auto geoOne = geographic.Levels({.5}), geoMany = geographic.Levels(geoLevelValues);
     const auto projectedOne = projected.Levels({.5/ProjectedFootM}), projectedMany = projected.Levels(projectedLevelValues);
-    bool ok = CheckBenchmark::Run("geo_storage1",options.repeats,
-        [&]() { return Hydrology::Storage(geoAfter,geographic.domain,geoOne); },
-        [](const auto& result) { return BenchmarkStorageValues(result,1); });
+    const auto runProjectedStorage = [&](const char* name, const Hydrology::Levels& levels)
+    {
+        return CheckBenchmark::Run(name,options.repeats,
+            [&]() { return P::Storage(projectedAfter,projected.domain,levels); },
+            [&](const auto& result) { return BenchmarkStorageValues(result,levels.values.size()); });
+    };
+    bool ok = true;
+    if(!storageOnly)
+        ok = CheckBenchmark::Run("geo_storage1",options.repeats,
+            [&]() { return Hydrology::Storage(geoAfter,geographic.domain,geoOne); },
+            [](const auto& result) { return BenchmarkStorageValues(result,1); });
     ok = CheckBenchmark::Run("geo_storage16",options.repeats,
         [&]() { return Hydrology::Storage(geoAfter,geographic.domain,geoMany); },
         [](const auto& result) { return BenchmarkStorageValues(result,16); }) && ok;
-    ok = CheckBenchmark::Run("geo_compare",options.repeats,
-        [&]() { return Hydrology::Compare(geoBefore,geoAfter,geographic.domain); },
-        [&](const auto& result) { return BenchmarkChangeValues(result,std::size_t(n)*n); }) && ok;
-    ok = CheckBenchmark::Run("projected_storage1",options.repeats,
-        [&]() { return P::Storage(projectedAfter,projected.domain,projectedOne); },
-        [](const auto& result) { return BenchmarkStorageValues(result,1); }) && ok;
-    ok = CheckBenchmark::Run("projected_storage16",options.repeats,
-        [&]() { return P::Storage(projectedAfter,projected.domain,projectedMany); },
-        [](const auto& result) { return BenchmarkStorageValues(result,16); }) && ok;
-    ok = CheckBenchmark::Run("projected_compare",options.repeats,
-        [&]() { return P::Compare(projectedBefore,projectedAfter,projected.domain); },
-        [&](const auto& result) { return BenchmarkChangeValues(result,std::size_t(n)*n); }) && ok;
+    if(!storageOnly)
+    {
+        ok = CheckBenchmark::Run("geo_compare",options.repeats,
+            [&]() { return Hydrology::Compare(geoBefore,geoAfter,geographic.domain); },
+            [&](const auto& result) { return BenchmarkChangeValues(result,std::size_t(n)*n); }) && ok;
+        ok = runProjectedStorage("projected_storage1",projectedOne) && ok;
+    }
+    ok = runProjectedStorage("projected_storage16",projectedMany) && ok;
+    if(storageOnly)
+    {
+        std::vector<double> unique, dry, wet;
+        for(unsigned i = 0; i < 16; ++i)
+        {
+            unique.push_back((-5+(i*7)%16*.75)/ProjectedFootM);
+            dry.push_back((-32-double(i))/ProjectedFootM);
+            wet.push_back((32+double(i))/ProjectedFootM);
+        }
+        ok = runProjectedStorage("projected_unique16",projected.Levels(unique)) && ok;
+        ok = runProjectedStorage("projected_dry16",projected.Levels(dry)) && ok;
+        ok = runProjectedStorage("projected_wet16",projected.Levels(wet)) && ok;
+    }
+    else
+        ok = CheckBenchmark::Run("projected_compare",options.repeats,
+            [&]() { return P::Compare(projectedBefore,projectedAfter,projected.domain); },
+            [&](const auto& result) { return BenchmarkChangeValues(result,std::size_t(n)*n); }) && ok;
     return ok;
 }
 }
 int main(int argc, char** argv)
 {
-    if(argc >= 2 && std::strcmp(argv[1],"--benchmark") == 0)
+    if(argc >= 2 && (std::strcmp(argv[1],"--benchmark") == 0 || std::strcmp(argv[1],"--benchmark-storage") == 0))
     {
+        const bool storageOnly = std::strcmp(argv[1],"--benchmark-storage") == 0;
         CheckBenchmark::Options options;
-        if(!CheckBenchmark::Parse(argc,argv,options))
+        if(!CheckBenchmark::Parse(argc,argv,options,storageOnly ? "--benchmark-storage" : "--benchmark"))
         {
-            std::fprintf(stderr,"Usage: VolumesCheck --benchmark [repeats:1..51] [size:3..513]\n");
+            std::fprintf(stderr,"Usage: VolumesCheck [--benchmark | --benchmark-storage] [repeats:1..51] [size:3..513]\n");
             return 2;
         }
-        return BenchmarkVolumes(options) ? 0 : 1;
+        return BenchmarkVolumes(options,storageOnly) ? 0 : 1;
     }
     if(argc != 2)
     {

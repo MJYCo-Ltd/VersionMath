@@ -247,29 +247,46 @@ public:
         if(!ValidCoordinate(longitudeDegrees, latitudeDegrees))
         { sample.status = TerrainGridStatus::InvalidCoordinate; return sample; }
         const double north = m_view.southCenter + (m_view.rows - 1) * m_view.latitudeStep;
-        double x = (longitudeDegrees - m_view.westCenter) / m_view.longitudeStep;
-        double y = (north - latitudeDegrees) / m_view.latitudeStep;
+        const double x = (longitudeDegrees - m_view.westCenter) / m_view.longitudeStep;
+        const double y = (north - latitudeDegrees) / m_view.latitudeStep;
+        constexpr double maximumTolerance = 1e-3;
+        const auto lastColumn = m_view.columns - 1, lastRow = m_view.rows - 1;
+        // The cap rejects division overflow before the one integer conversion
+        // per axis. Accepted negative coordinates truncate to boundary zero.
+        if(x < -maximumTolerance || y < -maximumTolerance ||
+           x > lastColumn + maximumTolerance || y > lastRow + maximumTolerance)
+        { sample.status = TerrainGridStatus::OutsideCoverage; return sample; }
+        auto column = std::int64_t(x), row = std::int64_t(y);
+        double u = x - double(column), v = y - double(row);
+        sample.status = TerrainGridStatus::NoData;
+        // Strictly interior points beyond both caps cannot clamp, snap or
+        // share a diagonal. All other points retain the precise tolerances.
+        if(column < lastColumn && row < lastRow &&
+           u > maximumTolerance && u < 1.0 - maximumTolerance &&
+           v > maximumTolerance && v < 1.0 - maximumTolerance &&
+           (v + 2 * maximumTolerance < u || v > u + 2 * maximumTolerance))
+        {
+            SampleCell(std::uint32_t(row) * m_view.columns + std::uint32_t(column),
+                u, v, 2 * maximumTolerance, sample);
+            return sample;
+        }
         // Compensate cancellation of double geographic coordinates only,
         // capped at 0.001 cell so tiny steps cannot make the tolerance infinite.
-        const double toleranceX = std::min(1e-3, 16 * std::numeric_limits<double>::epsilon() *
+        const double toleranceX = std::min(maximumTolerance, 16 * std::numeric_limits<double>::epsilon() *
             std::max(1.0, std::abs(longitudeDegrees)) / m_view.longitudeStep);
-        const double toleranceY = std::min(1e-3, 16 * std::numeric_limits<double>::epsilon() *
+        const double toleranceY = std::min(maximumTolerance, 16 * std::numeric_limits<double>::epsilon() *
             std::max(1.0, std::abs(latitudeDegrees)) / m_view.latitudeStep);
         if(x < -toleranceX || y < -toleranceY ||
-           x > m_view.columns - 1 + toleranceX || y > m_view.rows - 1 + toleranceY)
+           x > lastColumn + toleranceX || y > lastRow + toleranceY)
         { sample.status = TerrainGridStatus::OutsideCoverage; return sample; }
-        x = std::clamp(x, 0.0, double(m_view.columns - 1));
-        y = std::clamp(y, 0.0, double(m_view.rows - 1));
-        // Nonnegative coordinates truncate to their cell; snap to either end
-        // with the same tolerance, retaining the cell for all later lookups.
-        auto column = std::int64_t(x), row = std::int64_t(y);
-        if(x - double(column) <= toleranceX) x = double(column);
-        else if(double(column + 1) - x <= toleranceX) x = double(++column);
-        if(y - double(row) <= toleranceY) y = double(row);
-        else if(double(row + 1) - y <= toleranceY) y = double(++row);
-        sample.status = TerrainGridStatus::NoData;
+        // A zero local coordinate records either clamping or snapping. The
+        // last line also clamps overruns admitted by rounding in last + tol.
+        if(u <= toleranceX || column == lastColumn) u = 0.0;
+        else if(double(column + 1) - x <= toleranceX) { ++column; u = 0.0; }
+        if(v <= toleranceY || row == lastRow) v = 0.0;
+        else if(double(row + 1) - y <= toleranceY) { ++row; v = 0.0; }
         // Valid isolated survey vertices remain queryable, but create no face.
-        if(x == double(column) && y == double(row))
+        if(u == 0.0 && v == 0.0)
         {
             const double value = m_view.elevations[std::size_t(row) * m_view.columns + std::size_t(column)];
             if(IsMissing(value, m_view.noData)) return sample;
@@ -278,35 +295,18 @@ public:
             return sample;
         }
         const double diagonalTolerance = toleranceX + toleranceY;
-        for(auto r : {row, row - 1})
-            for(auto c : {column, column - 1})
-            {
-                if(r < 0 || c < 0 || r + 1 >= m_view.rows || c + 1 >= m_view.columns) continue;
-                const double u = x - double(c), v = y - double(r);
-                if(u < 0 || u > 1 || v < 0 || v > 1) continue;
-                const auto triangles = TerrainGridTopology::CellTriangles(
-                    std::uint32_t(r) * m_view.columns + std::uint32_t(c), m_view.columns);
-                for(int half = 0; half < 2; ++half)
-                {
-                    if((half == 0 && v + diagonalTolerance < u) ||
-                       (half == 1 && v > u + diagonalTolerance)) continue;
-                    const auto& indices = triangles[half];
-                    if(!ValidTriangle(indices)) continue;
-                    std::array<double, 3> weights = half == 0 ?
-                        std::array<double, 3>{1.0 - v, v - u, u} :
-                        std::array<double, 3>{1.0 - u, v, u - v};
-                    // A shared diagonal can differ by subtraction rounding.
-                    for(auto& weight : weights) weight = std::max(0.0, weight);
-                    const double total = weights[0] + weights[1] + weights[2];
-                    if(total != 1.0)
-                        for(auto& weight : weights) weight /= total;
-                    sample.status = TerrainGridStatus::Valid;
-                    sample.height = weights[0] * m_view.elevations[indices[0]] +
-                        weights[1] * m_view.elevations[indices[1]] +
-                        weights[2] * m_view.elevations[indices[2]];
-                    return sample;
-                }
-            }
+        // The last sample line belongs only to the preceding cell. Interior
+        // sample lines retain the east/south cell's original first preference.
+        if(column == lastColumn) { --column; u = 1.0; }
+        if(row == lastRow) { --row; v = 1.0; }
+        const auto northWest = std::uint32_t(row) * m_view.columns + std::uint32_t(column);
+        if(SampleCell(northWest, u, v, diagonalTolerance, sample)) return sample;
+        // Vertices returned above, so only one coordinate can be on an
+        // internal sample line and only that line can need a second cell.
+        if(u == 0.0 && column > 0)
+            SampleCell(northWest - 1, 1.0, v, diagonalTolerance, sample);
+        else if(v == 0.0 && row > 0)
+            SampleCell(northWest - m_view.columns, u, 1.0, diagonalTolerance, sample);
         return sample;
     }
 
@@ -314,10 +314,46 @@ public:
     { return Sample(longitudeDegrees, latitudeDegrees).height; }
 
 private:
-    using CellTriangle = TerrainGridTopology::Triangle;
-    bool ValidTriangle(const CellTriangle& triangle) const
+    bool SampleCell(std::uint32_t northWest, double u, double v,
+        double diagonalTolerance, TerrainGridSample& sample) const
     {
-        return TerrainGridTopology::IsPresent(triangle, m_view.elevations, m_view.noData);
+        const auto triangles = TerrainGridTopology::CellTriangles(northWest, m_view.columns);
+        const double northWestHeight = m_view.elevations[triangles[0][0]];
+        const double southEastHeight = m_view.elevations[triangles[0][2]];
+        const bool marked = m_view.noData.has_value();
+        const double marker = marked ? *m_view.noData : 0.0;
+        const bool nanMarker = marked && std::isnan(marker);
+        // Both faces require the diagonal endpoints. Validated finite-marker
+        // grids contain only finite samples, so equality alone is sufficient.
+        if(marked && (nanMarker ?
+            (std::isnan(northWestHeight) || std::isnan(southEastHeight)) :
+            (northWestHeight == marker || southEastHeight == marker))) return false;
+        unsigned half = v + diagonalTolerance < u ? 1u : 0u;
+        for(;;)
+        {
+            const double corner = m_view.elevations[half == 0 ? triangles[0][1] : triangles[1][2]];
+            if(!marked || (nanMarker ? !std::isnan(corner) : corner != marker))
+            {
+                const std::array<double, 3> heights{northWestHeight,
+                    half == 0 ? corner : southEastHeight, half == 0 ? southEastHeight : corner};
+                // Only the diagonal's opposite weight can be negative within
+                // the rounding tolerance; all other weights are in [0, 1].
+                std::array<double, 3> weights = half == 0 ?
+                    std::array<double, 3>{1.0 - v, std::max(0.0, v - u), u} :
+                    std::array<double, 3>{1.0 - u, v, std::max(0.0, u - v)};
+                const double total = weights[0] + weights[1] + weights[2];
+                if(total != 1.0)
+                    for(auto& weight : weights) weight /= total;
+                sample.status = TerrainGridStatus::Valid;
+                sample.height = weights[0] * heights[0] +
+                    weights[1] * heights[1] + weights[2] * heights[2];
+                return true;
+            }
+            // Only an overlapping diagonal can use the other face, and the
+            // southwest face still wins when both are complete.
+            if(half != 0 || v > u + diagonalTolerance) return false;
+            half = 1;
+        }
     }
     static bool ValidCoordinate(double lon, double lat)
     {

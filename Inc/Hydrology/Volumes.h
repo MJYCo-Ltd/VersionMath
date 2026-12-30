@@ -121,6 +121,10 @@ inline double ScaledProduct(const double* factors, std::size_t count)
     }
     return std::scalbn(mantissa, exponent);
 }
+inline bool BoundedProductFactor(double factor)
+{
+    return factor >= 0x1p-200 && factor <= 0x1p200;
+}
 template<std::size_t N>
 inline double Product(const double (&factors)[N])
 {
@@ -131,7 +135,7 @@ inline double Product(const double (&factors)[N])
         double product = 1.0;
         for(double factor : factors)
         {
-            if(!(factor >= 0x1p-200 && factor <= 0x1p200)) return ScaledProduct(factors, N);
+            if(!BoundedProductFactor(factor)) return ScaledProduct(factors, N);
             product *= factor;
         }
         return product;
@@ -146,22 +150,37 @@ inline double Ratio(double positive, double otherPositive)
     return relative / (1.0 + relative);
 }
 struct PositivePart { double area{}, volume{}; };
-inline PositivePart IntegratePositiveSorted(double area, double a, double b, double c)
+inline PositivePart IntegratePositiveNonDrySorted(double area, double a, double b, double c)
 {
-    if(c <= 0.0) return {};
     if(a >= 0.0)
         return {area, Product({area, c, (a / c + b / c + 1.0) / 3.0})};
     if(b <= 0.0)
     {
         const double u = Ratio(c, -a), v = Ratio(c, -b);
+        if(BoundedProductFactor(area) && BoundedProductFactor(u) && BoundedProductFactor(v))
+        {
+            // Preserve the original multiplication order while sharing the
+            // common prefix. An extreme depth still needs all five factors:
+            // a rounded or underflowed wet area cannot replace that prefix.
+            const double wetArea = (area * u) * v;
+            if(BoundedProductFactor(c))
+                return {wetArea, (wetArea * c) * (1.0 / 3.0)};
+            const double factors[] = {area, u, v, c, 1.0 / 3.0};
+            return {wetArea, ScaledProduct(factors, 5)};
+        }
         return {Product({area, u, v}), Product({area, u, v, c, 1.0 / 3.0})};
     }
     const double u = Ratio(b, -a), v = Ratio(c, -a);
-    const double fraction = u + (1.0 - u) * v;
+    const double remainder = (1.0 - u) * v;
+    const double fraction = u + remainder;
     // u*(b+c) + (1-u)*v*c, scaled by c to avoid overflow and
     // subtraction of a huge negative dry contribution.
-    const double scaled = u * (b / c + 1.0) + (1.0 - u) * v;
+    const double scaled = u * (b / c + 1.0) + remainder;
     return {Product({area, fraction}), Product({area, c, scaled, 1.0 / 3.0})};
+}
+inline PositivePart IntegratePositiveSorted(double area, double a, double b, double c)
+{
+    return c <= 0.0 ? PositivePart{} : IntegratePositiveNonDrySorted(area, a, b, c);
 }
 inline bool SameLayout(const GisMath::TerrainGridView& grid, const Layout& layout)
 {
@@ -280,6 +299,7 @@ inline Status CoverageStatus(const Coverage& coverage)
 // Accessors return metres for vertices of already prepared, valid faces only.
 // Both public coordinate families use these same accumulation algorithms.
 struct StorageTotals { Math::CompensatedSum area, volume; };
+template<bool DepthsFinite = false>
 inline bool AccumulateStorageLevels(const std::array<double, 3>& heights, double area,
     const std::vector<double>& levelsM, std::vector<StorageTotals>& totals,
     std::size_t& firstFailure, std::string& error)
@@ -289,11 +309,14 @@ inline bool AccumulateStorageLevels(const std::array<double, 3>& heights, double
         // Sorted endpoints bound the middle subtraction. Check both even for
         // a dry face, since a negative overflow must still fail this level.
         const double a = levelsM[i] - heights[2], c = levelsM[i] - heights[0];
-        if(!std::isfinite(a) || !std::isfinite(c))
-        { error = "Water depth subtraction overflow"; firstFailure = i; break; }
+        if constexpr(!DepthsFinite)
+        {
+            if(!std::isfinite(a) || !std::isfinite(c))
+            { error = "Water depth subtraction overflow"; firstFailure = i; break; }
+        }
         if(c <= 0.0) continue;
         const double b = levelsM[i] - heights[1];
-        const auto wet = IntegratePositiveSorted(area, a, b, c);
+        const auto wet = IntegratePositiveNonDrySorted(area, a, b, c);
         if(!totals[i].area.Add(wet.area) || !totals[i].volume.Add(wet.volume))
         { error = "Storage integral overflow"; firstFailure = i; break; }
     }
@@ -324,6 +347,7 @@ inline bool AccumulateStorage(const PreparedFaces& faces, const DomainType& doma
     // First appearances retain the original failure priority. Equal signed
     // zeros share an integral, while output levels below retain their own sign.
     const auto& integratedLevels = levelsM.size() == 1 ? levelsM : uniqueLevels;
+    const auto levelRange = std::minmax_element(integratedLevels.begin(), integratedLevels.end());
     std::vector<StorageTotals> totals(integratedLevels.size());
     if(levelsM.size() <= points.max_size() - points.size())
         points.reserve(points.size() + levelsM.size());
@@ -334,6 +358,14 @@ inline bool AccumulateStorage(const PreparedFaces& faces, const DomainType& doma
         std::array<double, 3> heights;
         for(unsigned k = 0; k < 3; ++k) heights[k] = elevation(indices[k]);
         std::sort(heights.begin(), heights.end());
+        if(integratedLevels.size() > 1 && std::isfinite(*levelRange.first - heights[2]) &&
+            std::isfinite(*levelRange.second - heights[0]))
+        {
+            // These extremes bound every requested subtraction on this face.
+            // A dry face is skipped only after its negative range is checked.
+            if(*levelRange.second <= heights[0]) return true;
+            return AccumulateStorageLevels<true>(heights, area, integratedLevels, totals, firstFailure, error);
+        }
         return AccumulateStorageLevels(heights, area, integratedLevels, totals, firstFailure, error);
     });
     if(!complete) return false;
