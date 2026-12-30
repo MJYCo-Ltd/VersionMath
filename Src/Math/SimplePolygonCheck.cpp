@@ -61,6 +61,29 @@ int CheckSimplePolygon()
         validateL(ring,axis);
     }
     Math::SimplePolygonMesh mesh;
+    const std::vector<Point> orderedL{{0,0,0},{3,0,0},{3,1,0},{1,1,0},{1,3,0},{0,3,0}};
+    check(Math::TriangulateSimplePolygon(orderedL,mesh) &&
+          mesh.indices==std::vector<std::uint32_t>{0,1,2,0,2,3,5,0,3,3,4,5},"first available ear index order");
+    bool retainedOrder=mesh.vertices.size()==orderedL.size();
+    for(std::size_t i=0;retainedOrder && i<orderedL.size();++i)
+        retainedOrder=mesh.vertices[i].x==orderedL[i].x && mesh.vertices[i].y==orderedL[i].y && mesh.vertices[i].z==orderedL[i].z;
+    check(retainedOrder,"retained vertex order");
+    // A nonadjacent vertex blocks the first thin ear under areaEpsilon even though
+    // it lies outside that triangle's box by more than distanceEpsilon.
+    check(Math::TriangulateSimplePolygon({{1,0,0},{0,.0001,0},{-100,100,0},{-.00001,.00005,0},{0,0,0}},mesh) &&
+          mesh.indices==std::vector<std::uint32_t>{1,2,3,0,1,3,0,3,4},"thin ear uses oriented-area tolerance");
+    for(double gap : {5e-8,2e-7})
+    {
+        const bool valid=Math::TriangulateSimplePolygon({{0,0,0},{1,0,0},{1,1,0},{1+gap,0,0},{2,0,0},{2,2,0},{0,2,0}},mesh);
+        check(gap>1e-7 ? valid && mesh.indices.size()==15 : !valid && mesh.vertices.empty() && mesh.indices.empty(),
+              "nonadjacent collinear edges respect distance tolerance");
+    }
+    for(double height : {4e-12,2e-11})
+    {
+        const bool valid=Math::TriangulateSimplePolygon({{0,0,0},{4,0,0},{4,4,0},{2,4,0},{2,height,0},{0,4,0}},mesh);
+        check(height>1e-11 ? valid && mesh.indices.size()==12 : !valid && mesh.vertices.empty() && mesh.indices.empty(),
+              "near-edge contact respects area tolerance");
+    }
     check(Math::TriangulateSimplePolygon({{0,0,0},{.001,0,0},{.001,.002,0},{0,.002,0}},mesh) &&
           mesh.vertices.size()==4 && std::abs(mesh.vertices[1].x-.001)<1e-15,"millimetre coordinates remain double");
     check(Math::TriangulateSimplePolygon({{0,0,0},{1,0,0},{2,0,0},{2,2,0},{0,2,0},{0,0,0}},mesh) &&

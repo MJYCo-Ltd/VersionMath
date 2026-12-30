@@ -8,9 +8,9 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
-#include <initializer_list>
 #include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace Hydrology
@@ -106,25 +106,13 @@ namespace Detail
 {
 // Multiplication with a bounded mantissa avoids intermediate overflow and
 // underflow when the FINAL physical result is representable.
-inline double Product(std::initializer_list<double> factors)
+inline double ScaledProduct(const double* factors, std::size_t count)
 {
-    // At most five factors in [2^-200, 2^200] keep every partial product
-    // normal and finite, so ordered multiplication needs no exponent scaling.
-    if(factors.size() <= 5)
-    {
-        double product = 1.0;
-        bool bounded = true;
-        for(double factor : factors)
-        {
-            if(!(factor >= 0x1p-200 && factor <= 0x1p200)) { bounded = false; break; }
-            product *= factor;
-        }
-        if(bounded) return product;
-    }
     double mantissa = 1.0;
     int exponent = 0;
-    for(double factor : factors)
+    for(std::size_t i = 0; i < count; ++i)
     {
+        const double factor = factors[i];
         if(factor == 0.0) return 0.0;
         if(!std::isfinite(factor) || factor < 0.0) return std::numeric_limits<double>::infinity();
         int part;
@@ -132,6 +120,23 @@ inline double Product(std::initializer_list<double> factors)
         exponent += part;
     }
     return std::scalbn(mantissa, exponent);
+}
+template<std::size_t N>
+inline double Product(const double (&factors)[N])
+{
+    // The fixed count lets the compiler unroll the common bounded products.
+    // Preserve factor order and use the same scaled fallback at every size.
+    if constexpr(N <= 5)
+    {
+        double product = 1.0;
+        for(double factor : factors)
+        {
+            if(!(factor >= 0x1p-200 && factor <= 0x1p200)) return ScaledProduct(factors, N);
+            product *= factor;
+        }
+        return product;
+    }
+    return ScaledProduct(factors, N);
 }
 inline double Ratio(double positive, double otherPositive)
 {
@@ -207,14 +212,20 @@ inline Status ValidateSpace(const Survey& survey, const Domain& domain,
     { error = "Survey project and exact grid layout must match the common domain"; return Status::Incompatible; }
     return Status::Complete;
 }
-struct Face
+struct PreparedFaces
 {
-    std::array<std::uint32_t, 3> indices;
-    double area;
+    // Allocate only after finding coverage; SW/NE occupy the low two bits.
+    std::vector<std::uint8_t> cellMasks;
+    std::size_t count{};
 };
+inline double FaceAreaM2(const Cell& cell, unsigned half)
+{
+    return half == 0 ? cell.southWestM2 : cell.northEastM2;
+}
 template<class Grid, class DomainType>
 inline bool PrepareFaces(const Grid& grid, const DomainType& domain,
-    const Grid* previous, std::vector<Face>& faces, Coverage& coverage)
+    const double* previousElevations, const std::optional<double>& previousNoData,
+    PreparedFaces& faces, Coverage& coverage)
 {
     Math::CompensatedSum boundary, valid, missing;
     bool numeric = true;
@@ -222,14 +233,20 @@ inline bool PrepareFaces(const Grid& grid, const DomainType& domain,
         const std::array<std::uint32_t, 3>& indices, bool present)
     {
         if(!numeric) return;
-        const auto& cell = domain.cells[std::size_t(row) * (domain.layout.columns - 1) + col];
+        const auto cellIndex = std::size_t(row) * (domain.layout.columns - 1) + col;
+        const auto& cell = domain.cells[cellIndex];
         if(!cell.included) return;
-        const double area = half == 0 ? cell.southWestM2 : cell.northEastM2;
+        const double area = FaceAreaM2(cell, half);
         if(!boundary.Add(area)) { numeric = false; return; }
-        if(present && (!previous || previous->IsValidTriangle(indices)))
+        // Both surveys and their exact common layout have already passed
+        // validation, so these topology-generated indices need no bounds check.
+        if(present && (!previousElevations || GisMath::TerrainGridTopology::IsPresent(
+            indices, previousElevations, previousNoData)))
         {
             if(!valid.Add(area)) { numeric = false; return; }
-            faces.push_back({indices, area});
+            if(faces.cellMasks.empty()) faces.cellMasks.resize(domain.cells.size());
+            faces.cellMasks[cellIndex] |= std::uint8_t(1u << half);
+            ++faces.count;
         }
         else if(!missing.Add(area)) numeric = false;
     });
@@ -239,6 +256,21 @@ inline bool PrepareFaces(const Grid& grid, const DomainType& domain,
     if(coverage.boundaryAreaM2 > 0) coverage.coverageFraction = coverage.validAreaM2 / coverage.boundaryAreaM2;
     return std::isfinite(coverage.coverageFraction);
 }
+template<class DomainType, class Visitor>
+inline bool VisitPreparedFaces(const PreparedFaces& faces, const DomainType& domain, Visitor&& visitor)
+{
+    return GisMath::TerrainGridTopology::Detail::ForEachCell(domain.layout.columns, domain.layout.rows,
+        [&](std::uint32_t col, std::uint32_t row, const auto& triangles) -> bool
+    {
+        const auto cellIndex = std::size_t(row) * (domain.layout.columns - 1) + col;
+        const auto mask = faces.cellMasks[cellIndex];
+        if(mask == 0) return true;
+        const auto& cell = domain.cells[cellIndex];
+        for(unsigned half = 0; half < 2; ++half)
+            if((mask & (1u << half)) && !visitor(triangles[half], FaceAreaM2(cell, half))) return false;
+        return true;
+    });
+}
 inline Status CoverageStatus(const Coverage& coverage)
 {
     if(coverage.boundaryAreaM2 == 0.0) return Status::EmptyBoundary;
@@ -247,61 +279,94 @@ inline Status CoverageStatus(const Coverage& coverage)
 }
 // Accessors return metres for vertices of already prepared, valid faces only.
 // Both public coordinate families use these same accumulation algorithms.
-template<class Elevation>
-inline bool AccumulateStorage(const std::vector<Face>& faces, const std::vector<double>& levelsM,
+struct StorageTotals { Math::CompensatedSum area, volume; };
+inline bool AccumulateStorageLevels(const std::array<double, 3>& heights, double area,
+    const std::vector<double>& levelsM, std::vector<StorageTotals>& totals,
+    std::size_t& firstFailure, std::string& error)
+{
+    for(std::size_t i = 0; i < firstFailure; ++i)
+    {
+        // Sorted endpoints bound the middle subtraction. Check both even for
+        // a dry face, since a negative overflow must still fail this level.
+        const double a = levelsM[i] - heights[2], c = levelsM[i] - heights[0];
+        if(!std::isfinite(a) || !std::isfinite(c))
+        { error = "Water depth subtraction overflow"; firstFailure = i; break; }
+        if(c <= 0.0) continue;
+        const double b = levelsM[i] - heights[1];
+        const auto wet = IntegratePositiveSorted(area, a, b, c);
+        if(!totals[i].area.Add(wet.area) || !totals[i].volume.Add(wet.volume))
+        { error = "Storage integral overflow"; firstFailure = i; break; }
+    }
+    // Continue preceding levels on later faces so the original level-first
+    // error priority and each level's face accumulation order are retained.
+    return firstFailure != 0;
+}
+
+template<class DomainType, class Elevation>
+inline bool AccumulateStorage(const PreparedFaces& faces, const DomainType& domain, const std::vector<double>& levelsM,
     Elevation elevation, std::vector<StoragePoint>& points, std::string& error)
 {
     if(levelsM.empty()) return true;
-    struct Totals { Math::CompensatedSum area, volume; };
-    std::vector<Totals> totals(levelsM.size());
+    std::vector<double> uniqueLevels;
+    std::vector<std::size_t> levelIndices;
+    if(levelsM.size() > 1)
+    {
+        std::unordered_map<double, std::size_t> byLevel;
+        byLevel.reserve(levelsM.size());
+        uniqueLevels.reserve(levelsM.size()); levelIndices.reserve(levelsM.size());
+        for(double level : levelsM)
+        {
+            const auto inserted = byLevel.emplace(level, uniqueLevels.size());
+            if(inserted.second) uniqueLevels.push_back(level);
+            levelIndices.push_back(inserted.first->second);
+        }
+    }
+    // First appearances retain the original failure priority. Equal signed
+    // zeros share an integral, while output levels below retain their own sign.
+    const auto& integratedLevels = levelsM.size() == 1 ? levelsM : uniqueLevels;
+    std::vector<StorageTotals> totals(integratedLevels.size());
     if(levelsM.size() <= points.max_size() - points.size())
         points.reserve(points.size() + levelsM.size());
-    auto firstFailure = levelsM.size();
-    for(const auto& face : faces)
+    auto firstFailure = integratedLevels.size();
+    const bool complete = VisitPreparedFaces(faces, domain,
+        [&](const GisMath::TerrainGridTopology::Triangle& indices, double area)
     {
         std::array<double, 3> heights;
-        for(unsigned k = 0; k < 3; ++k) heights[k] = elevation(face.indices[k]);
+        for(unsigned k = 0; k < 3; ++k) heights[k] = elevation(indices[k]);
         std::sort(heights.begin(), heights.end());
-        for(std::size_t i = 0; i < firstFailure; ++i)
-        {
-            // Elevations are sorted once per face; subtraction reverses order.
-            const double a = levelsM[i] - heights[2], b = levelsM[i] - heights[1],
-                         c = levelsM[i] - heights[0];
-            if(!std::isfinite(a) || !std::isfinite(b) || !std::isfinite(c))
-            { error = "Water depth subtraction overflow"; firstFailure = i; break; }
-            if(c <= 0.0) continue;
-            const auto wet = IntegratePositiveSorted(face.area, a, b, c);
-            if(!totals[i].area.Add(wet.area) || !totals[i].volume.Add(wet.volume))
-            { error = "Storage integral overflow"; firstFailure = i; break; }
-        }
-        // Continue preceding levels on later faces so the original level-first
-        // error priority and each level's face accumulation order are retained.
-        if(firstFailure == 0) return false;
-    }
+        return AccumulateStorageLevels(heights, area, integratedLevels, totals, firstFailure, error);
+    });
+    if(!complete) return false;
     for(std::size_t i = 0; i < firstFailure; ++i)
     {
         if(!std::isfinite(totals[i].area.Value()) || !std::isfinite(totals[i].volume.Value()))
         { error = "Storage accumulation overflow"; return false; }
-        points.push_back({levelsM[i], totals[i].area.Value(), totals[i].volume.Value()});
     }
-    return firstFailure == levelsM.size();
+    if(firstFailure != integratedLevels.size()) return false;
+    for(std::size_t i = 0; i < levelsM.size(); ++i)
+    {
+        const auto& total = totals[levelIndices.empty() ? i : levelIndices[i]];
+        points.push_back({levelsM[i], total.area.Value(), total.volume.Value()});
+    }
+    return true;
 }
-template<class PreviousElevation, class CurrentElevation>
-inline bool AccumulateChange(const std::vector<Face>& faces, std::size_t sampleCount,
+template<class DomainType, class PreviousElevation, class CurrentElevation>
+inline bool AccumulateChange(const PreparedFaces& faces, const DomainType& domain, std::size_t sampleCount,
     PreviousElevation previousElevation, CurrentElevation currentElevation,
     std::optional<CoveredChange>& covered, std::vector<double>& vertexChangeM,
     std::vector<std::uint32_t>& indices, std::string& error)
 {
     vertexChangeM.assign(sampleCount, std::numeric_limits<double>::quiet_NaN());
-    if(faces.size() <= (indices.max_size() - indices.size()) / 3)
-        indices.reserve(indices.size() + faces.size() * 3);
+    if(faces.count <= (indices.max_size() - indices.size()) / 3)
+        indices.reserve(indices.size() + faces.count * 3);
     Math::CompensatedSum deposition, erosion, net;
-    for(const auto& face : faces)
+    if(!VisitPreparedFaces(faces, domain,
+        [&](const GisMath::TerrainGridTopology::Triangle& triangle, double area)
     {
         std::array<double, 3> delta;
         for(unsigned k = 0; k < 3; ++k)
         {
-            const auto index = face.indices[k];
+            const auto index = triangle[k];
             if(std::isnan(vertexChangeM[index]))
             {
                 vertexChangeM[index] = currentElevation(index) - previousElevation(index);
@@ -309,17 +374,18 @@ inline bool AccumulateChange(const std::vector<Face>& faces, std::size_t sampleC
                 { error = "Survey difference overflow"; return false; }
             }
             delta[k] = vertexChangeM[index];
-            const double piece = std::copysign(Product({face.area, std::abs(delta[k]), 1.0 / 3.0}), delta[k]);
+            const double piece = std::copysign(Product({area, std::abs(delta[k]), 1.0 / 3.0}), delta[k]);
             if(!net.Add(piece))
             { error = "Net change accumulation overflow"; return false; }
         }
         std::sort(delta.begin(), delta.end());
-        const auto positive = IntegratePositiveSorted(face.area, delta[0], delta[1], delta[2]);
-        const auto negative = IntegratePositiveSorted(face.area, -delta[2], -delta[1], -delta[0]);
+        const auto positive = IntegratePositiveSorted(area, delta[0], delta[1], delta[2]);
+        const auto negative = IntegratePositiveSorted(area, -delta[2], -delta[1], -delta[0]);
         if(!deposition.Add(positive.volume) || !erosion.Add(negative.volume))
         { error = "Deposition or erosion integral overflow"; return false; }
-        indices.insert(indices.end(), face.indices.begin(), face.indices.end());
-    }
+        indices.insert(indices.end(), triangle.begin(), triangle.end());
+        return true;
+    })) return false;
     const CoveredChange totals{deposition.Value(), erosion.Value(), net.Value()};
     if(!std::isfinite(totals.depositionM3) || !std::isfinite(totals.erosionM3) || !std::isfinite(totals.netM3))
     { error = "Change totals overflow"; return false; }
@@ -360,12 +426,12 @@ inline void StorageWorkflow(Result& result, const SurveyType& survey, const Doma
         { FailStorage(result, Status::InvalidInput, "Every requested water level must be finite"); return; }
         if(metresPerUnit != 1.0) convertedLevels.push_back(level * metresPerUnit);
     }
-    std::vector<Face> faces;
-    if(!PrepareFaces(grid, domain, static_cast<const Grid*>(nullptr), faces, result.coverage))
+    PreparedFaces faces;
+    if(!PrepareFaces(grid, domain, nullptr, {}, faces, result.coverage))
     { FailStorage(result, Status::NumericError, "Coverage area accumulation overflow"); return; }
     result.status = CoverageStatus(result.coverage);
     if(result.status == Status::EmptyBoundary || result.status == Status::NoCoverage) return;
-    if(!AccumulateStorage(faces, metresPerUnit == 1.0 ? levels.values : convertedLevels,
+    if(!AccumulateStorage(faces, domain, metresPerUnit == 1.0 ? levels.values : convertedLevels,
         elevation, result.points, result.error))
         FailStorage(result, Status::NumericError, result.error);
 }
@@ -386,12 +452,12 @@ inline void CompareWorkflow(Result& result, const SurveyType& previous, const Su
     if(valid != Status::Complete) { FailChange(result, valid, result.error); return; }
     if(previous.source.sourceId == current.source.sourceId && current.source.version <= previous.source.version)
     { FailChange(result, Status::StaleSource, "A later survey of the same source must have a strictly larger version"); return; }
-    std::vector<Face> faces;
-    if(!PrepareFaces(newGrid, domain, &oldGrid, faces, result.coverage))
+    PreparedFaces faces;
+    if(!PrepareFaces(newGrid, domain, previous.grid.elevations, previous.grid.noData, faces, result.coverage))
     { FailChange(result, Status::NumericError, "Common coverage area accumulation overflow"); return; }
     result.status = CoverageStatus(result.coverage);
     if(result.status == Status::EmptyBoundary || result.status == Status::NoCoverage) return;
-    if(!AccumulateChange(faces, current.grid.elevationCount, previousElevation, currentElevation,
+    if(!AccumulateChange(faces, domain, current.grid.elevationCount, previousElevation, currentElevation,
         result.covered, result.vertexChangeM, result.indices, result.error))
         FailChange(result, Status::NumericError, result.error);
 }

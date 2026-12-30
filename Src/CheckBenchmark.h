@@ -14,9 +14,9 @@
 namespace CheckBenchmark
 {
 struct Options { int repeats{7}; unsigned size{129}; };
-inline bool Parse(int argc, char** argv, Options& options)
+inline bool Parse(int argc, char** argv, Options& options, const char* option = "--benchmark")
 {
-    if(argc < 2 || argc > 4 || std::strcmp(argv[1], "--benchmark") != 0) return false;
+    if(argc < 2 || argc > 4 || std::strcmp(argv[1], option) != 0) return false;
     for(int i = 2; i < argc; ++i)
     {
         // Bound before multiplication, including arbitrarily long arguments.

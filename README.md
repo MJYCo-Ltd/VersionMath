@@ -16,7 +16,7 @@ VersionMath 是一组用 C、C++ 实现的数学、地理、水文和卫星计�
 
 ## 模块如何连接
 
-[STK.pro](Src/STK.pro) 构建 Math、GisMath、Satellite、SatelliteToolKit 和 TestSTK。图中箭头从调用方指向它直接链接的库。`TestSOFA` 是同一测试工程的另一种构建配置。 地形和水文的测试工程分别见 [TerrainCheck](Src/GisMath/README.md#地形定向回归) 和 [VolumesCheck](Src/Hydrology/README.md#可复跑验收)，需单独构建。
+[STK.pro](Src/STK.pro) 构建 Math、GisMath、Satellite、SatelliteToolKit 和 TestSTK。图中箭头从调用方指向它直接链接的库。`TestSOFA` 是同一测试工程的另一种构建配置。地形和水文的测试工程 [TerrainCheck](Src/GisMath/README.md#地形定向回归) 和 [VolumesCheck](Src/Hydrology/README.md#可复跑验收) 需单独构建。格网索引和多边形剖分可用 `TerrainCheck --benchmark-geometry` 分项测量，方法与结果见[开发与验证](Src/Readme.txt)。
 
 ```mermaid
 flowchart TD

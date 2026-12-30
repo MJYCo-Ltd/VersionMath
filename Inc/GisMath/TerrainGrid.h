@@ -8,6 +8,7 @@
 #include <cstdint>
 #include <limits>
 #include <optional>
+#include <stdexcept>
 #include <vector>
 
 namespace GisMath
@@ -33,16 +34,38 @@ inline std::array<Triangle, 2> CellTriangles(std::uint32_t northWest, std::uint3
     const auto northEast = northWest + 1, southWest = northWest + columns, southEast = southWest + 1;
     return {Triangle{northWest, southWest, southEast}, Triangle{northWest, southEast, northEast}};
 }
-template<class Visitor>
-void ForEachTriangle(std::uint32_t columns, std::uint32_t rows, Visitor&& visitor)
+namespace Detail
+{
+template<class SkipRow, class Visitor>
+bool ForEachCell(std::uint32_t columns, std::uint32_t rows, SkipRow&& skipRow, Visitor&& visitor)
 {
     for(std::uint32_t row = 0; row + 1 < rows; ++row)
+    {
+        if(skipRow(row)) continue;
         for(std::uint32_t col = 0; col + 1 < columns; ++col)
         {
             const auto faces = CellTriangles(row * columns + col, columns);
-            for(unsigned half = 0; half < 2; ++half)
-                visitor(col, row, half, faces[half]);
+            if(!visitor(col, row, faces)) return false;
         }
+    }
+    return true;
+}
+template<class Visitor>
+bool ForEachCell(std::uint32_t columns, std::uint32_t rows, Visitor&& visitor)
+{
+    return ForEachCell(columns, rows, [](std::uint32_t) { return false; }, visitor);
+}
+}
+template<class Visitor>
+void ForEachTriangle(std::uint32_t columns, std::uint32_t rows, Visitor&& visitor)
+{
+    Detail::ForEachCell(columns, rows, [&](std::uint32_t col, std::uint32_t row,
+        const std::array<Triangle, 2>& faces)
+    {
+        for(unsigned half = 0; half < 2; ++half)
+            visitor(col, row, half, faces[half]);
+        return true;
+    });
 }
 }
 
@@ -83,6 +106,31 @@ bool IsValidTriangle(const View& view, const Triangle& indices)
     for(auto index : indices) if(index >= view.elevationCount) return false;
     return IsPresent(indices, view.elevations, view.noData);
 }
+template<class View, class SkipRow, class Visitor>
+void VisitMarkedTriangles(std::uint32_t columns, std::uint32_t rows, const View& view,
+    SkipRow&& skipRow, Visitor&& visitor)
+{
+    bool northWestPresent = false, southWestPresent = false;
+    ForEachCell(columns, rows, skipRow, [&](std::uint32_t col, std::uint32_t row,
+        const std::array<Triangle, 2>& faces)
+    {
+        if(col == 0)
+        {
+            northWestPresent = !IsMissing(view.elevations[faces[0][0]], view.noData);
+            southWestPresent = !IsMissing(view.elevations[faces[0][1]], view.noData);
+        }
+        const bool northEastPresent = !IsMissing(view.elevations[faces[1][2]], view.noData);
+        // With both north corners missing, SE cannot serve this or the next cell.
+        const bool southEastPresent = (northWestPresent || northEastPresent) &&
+            !IsMissing(view.elevations[faces[0][2]], view.noData);
+        const bool diagonalPresent = northWestPresent && southEastPresent;
+        visitor(col, row, 0u, faces[0], diagonalPresent && southWestPresent);
+        visitor(col, row, 1u, faces[1], diagonalPresent && northEastPresent);
+        northWestPresent = northEastPresent;
+        southWestPresent = southEastPresent;
+        return true;
+    });
+}
 template<class View, class Visitor>
 void VisitTriangles(std::uint32_t columns, std::uint32_t rows, const View& view, Visitor&& visitor)
 {
@@ -92,17 +140,7 @@ void VisitTriangles(std::uint32_t columns, std::uint32_t rows, const View& view,
             const Triangle& triangle) { visitor(col, row, half, triangle, true); });
         return;
     }
-    bool diagonalPresent = false;
-    ForEachTriangle(columns, rows, [&](std::uint32_t col, std::uint32_t row, unsigned half,
-        const Triangle& triangle)
-    {
-        if(half == 0)
-            diagonalPresent = !IsMissing(view.elevations[triangle[0]], view.noData) &&
-                !IsMissing(view.elevations[triangle[2]], view.noData);
-        const auto corner = triangle[half == 0 ? 1 : 2];
-        visitor(col, row, half, triangle,
-            diagonalPresent && !IsMissing(view.elevations[corner], view.noData));
-    });
+    VisitMarkedTriangles(columns, rows, view, [](std::uint32_t) { return false; }, visitor);
 }
 }
 }
@@ -116,7 +154,8 @@ struct TerrainGridSample
     double height{std::numeric_limits<double>::quiet_NaN()};
 };
 
-// A validated immutable view; construction performs the only full-grid scan.
+// A validated immutable view; construction validates the full grid once.
+// Bulk operations such as BuildIndices traverse the samples separately.
 // Sampling is O(1), including shared-edge lookup in at most four cells.
 class TerrainGrid
 {
@@ -139,15 +178,48 @@ public:
     {
         std::vector<std::uint32_t> indices;
         if(!IsValid()) return indices;
-        if(!m_view.noData)
+        const auto visit = [&](auto&& visitor)
         {
-            const auto count = std::uint64_t(m_view.columns - 1) * (m_view.rows - 1) * 6;
-            if(count <= indices.max_size()) indices.reserve(std::size_t(count));
+            if(!m_view.noData)
+            {
+                ForEachTriangle(visitor);
+                return;
+            }
+            const double marker = *m_view.noData;
+            const bool nanMarker = std::isnan(marker);
+            const auto skipRow = [&](std::uint32_t row)
+            {
+                // Every face needs its cell's NW; the last north sample is never NW.
+                const auto north = m_view.elevations + std::size_t(row) * m_view.columns;
+                const auto end = north + m_view.columns - 1;
+                if(nanMarker)
+                    return std::all_of(north, end, [](double value) { return std::isnan(value); });
+                return std::all_of(north, end, [&](double value) { return value == marker; });
+            };
+            TerrainGridTopology::Detail::VisitMarkedTriangles(
+                m_view.columns, m_view.rows, m_view, skipRow, visitor);
+        };
+        std::uint64_t count = 0;
+        if(m_view.noData)
+        {
+            visit([&](std::uint32_t, std::uint32_t, unsigned,
+                const std::array<std::uint32_t, 3>&, bool valid)
+            {
+                if(valid) count += 3;
+            });
+            if(count == 0) return indices;
         }
-        ForEachTriangle([&](std::uint32_t, std::uint32_t, unsigned,
+        else
+            count = std::uint64_t(m_view.columns - 1) * (m_view.rows - 1) * 6;
+        if(count > indices.max_size())
+            throw std::length_error("terrain grid indices exceed vector capacity");
+        indices.resize(std::size_t(count));
+        auto output = indices.begin();
+        visit([&](std::uint32_t, std::uint32_t, unsigned,
             const std::array<std::uint32_t, 3>& triangle, bool valid)
         {
-            if(valid) indices.insert(indices.end(), triangle.begin(), triangle.end());
+            if(valid)
+                for(auto index : triangle) *output++ = index;
         });
         return indices;
     }

@@ -67,6 +67,7 @@ inline bool TriangulateSimplePolygon(const std::vector<SimplePolygonPoint>& inpu
     const double distanceEpsilon = std::max(1.0e-7, extent * 1.0e-12);
     const double areaEpsilon = std::max(1.0e-14, extent * extent * 1.0e-12);
     std::vector<SimplePolygonPoint> local;
+    local.reserve(input.size());
     for(const auto& p : input)
     {
         const auto q = p - origin;
@@ -109,53 +110,71 @@ inline bool TriangulateSimplePolygon(const std::vector<SimplePolygonPoint>& inpu
             }
         }
     }
-    const auto onSegment = [&](const Point2& a, const Point2& b, const Point2& p, double signedArea)
-    {
-        return std::abs(signedArea) <= areaEpsilon &&
-            p.x >= std::min(a.x,b.x)-distanceEpsilon && p.x <= std::max(a.x,b.x)+distanceEpsilon &&
-            p.y >= std::min(a.y,b.y)-distanceEpsilon && p.y <= std::max(a.y,b.y)+distanceEpsilon;
-    };
+    struct EdgeBounds { double minX, maxX, minY, maxY; };
+    std::vector<EdgeBounds> bounds;
+    bounds.reserve(plane.size());
     double twiceArea = 0.0;
     for(std::size_t i = 0; i < plane.size(); ++i)
     {
         const auto& a = plane[i];
-        const auto& b = plane[(i + 1) % plane.size()];
+        const auto& b = plane[i + 1 == plane.size() ? 0 : i + 1];
         if(Length(b-a) <= distanceEpsilon) return false;
-        const auto& previous = plane[(i + plane.size() - 1) % plane.size()];
+        const auto& previous = plane[i == 0 ? plane.size() - 1 : i - 1];
         if(std::abs(cross(previous,a,b)) <= areaEpsilon && Dot(a-previous,b-a) <= 0.0) return false;
         twiceArea += a.x*b.y - a.y*b.x;
+        bounds.push_back({std::min(a.x,b.x)-distanceEpsilon, std::max(a.x,b.x)+distanceEpsilon,
+                          std::min(a.y,b.y)-distanceEpsilon, std::max(a.y,b.y)+distanceEpsilon});
+    }
+    const auto onSegment = [&](const EdgeBounds& edge, const Point2& p, double signedArea)
+    {
+        return std::abs(signedArea) <= areaEpsilon &&
+            p.x >= edge.minX && p.x <= edge.maxX && p.y >= edge.minY && p.y <= edge.maxY;
+    };
+    for(std::size_t i = 0; i < plane.size(); ++i)
+    {
+        const auto& a = plane[i];
+        const auto& b = plane[i + 1 == plane.size() ? 0 : i + 1];
+        const auto& ab = bounds[i];
         for(std::size_t j = i + 1; j < plane.size(); ++j)
         {
             if(j == i + 1 || (i == 0 && j + 1 == plane.size())) continue;
+            const auto& cd = bounds[j];
+            // Expand both edges by the existing distance tolerance so endpoint
+            // contact is still decided by the original oriented-area tests.
+            if(ab.maxX < cd.minX || cd.maxX < ab.minX || ab.maxY < cd.minY || cd.maxY < ab.minY) continue;
             const auto& c = plane[j];
-            const auto& d = plane[(j + 1) % plane.size()];
+            const auto& d = plane[j + 1 == plane.size() ? 0 : j + 1];
             const double abC = cross(a,b,c), abD = cross(a,b,d), cdA = cross(c,d,a), cdB = cross(c,d,b);
             if(((abC > areaEpsilon && abD < -areaEpsilon) || (abC < -areaEpsilon && abD > areaEpsilon)) &&
                ((cdA > areaEpsilon && cdB < -areaEpsilon) || (cdA < -areaEpsilon && cdB > areaEpsilon))) return false;
-            if(onSegment(a,b,c,abC) || onSegment(a,b,d,abD) ||
-               onSegment(c,d,a,cdA) || onSegment(c,d,b,cdB)) return false;
+            if(onSegment(ab,c,abC) || onSegment(ab,d,abD) ||
+               onSegment(cd,a,cdA) || onSegment(cd,b,cdB)) return false;
         }
     }
     if(std::abs(twiceArea) <= areaEpsilon) return false;
     const double winding = twiceArea > 0.0 ? 1.0 : -1.0;
     std::vector<std::uint32_t> remaining;
+    remaining.reserve(plane.size());
     for(std::uint32_t i = 0; i < plane.size(); ++i) remaining.push_back(i);
     std::vector<std::uint32_t> triangles;
+    triangles.reserve((plane.size() - 2) * 3);
     while(remaining.size() > 3)
     {
         bool clipped = false;
         for(std::size_t i = 0; i < remaining.size(); ++i)
         {
-            const std::uint32_t a = remaining[(i + remaining.size() - 1) % remaining.size()];
-            const std::uint32_t b = remaining[i], c = remaining[(i + 1) % remaining.size()];
+            const std::uint32_t a = remaining[i == 0 ? remaining.size() - 1 : i - 1];
+            const std::uint32_t b = remaining[i], c = remaining[i + 1 == remaining.size() ? 0 : i + 1];
             if(cross(plane[a],plane[b],plane[c]) * winding <= areaEpsilon) continue;
             bool contains = false;
             for(const auto p : remaining)
             {
                 if(p == a || p == b || p == c) continue;
-                if(cross(plane[a],plane[b],plane[p])*winding >= -areaEpsilon &&
-                   cross(plane[b],plane[c],plane[p])*winding >= -areaEpsilon &&
-                   cross(plane[c],plane[a],plane[p])*winding >= -areaEpsilon) { contains = true; break; }
+                // Most other ring vertices lie beyond the closing diagonal.
+                // Keep the same area tolerance, including for very thin ears.
+                if(cross(plane[c],plane[a],plane[p])*winding >= -areaEpsilon &&
+                   cross(plane[a],plane[b],plane[p])*winding >= -areaEpsilon &&
+                   cross(plane[b],plane[c],plane[p])*winding >= -areaEpsilon) { contains = true; break; }
             }
             if(contains) continue;
             triangles.insert(triangles.end(), {a,b,c});
@@ -168,6 +187,7 @@ inline bool TriangulateSimplePolygon(const std::vector<SimplePolygonPoint>& inpu
     if(cross(plane[remaining[0]],plane[remaining[1]],plane[remaining[2]])*winding <= areaEpsilon) return false;
     triangles.insert(triangles.end(), remaining.begin(), remaining.end());
 
+    out.vertices.reserve(local.size());
     for(const auto& p : local) out.vertices.push_back(p + origin);
     out.indices = std::move(triangles);
     return true;

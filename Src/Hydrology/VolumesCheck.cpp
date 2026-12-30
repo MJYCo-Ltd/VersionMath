@@ -553,6 +553,53 @@ void CheckSharedVertexCase(TestCase& c, double unitM, Storage storage, Compare c
             curve.points[2].waterAreaM2 == curve.points[3].waterAreaM2,
             "wet and dry multicell hand totals and duplicate levels");
     }
+    const auto signedLevels = c.Levels({-0.0,.5/unitM,+0.0,2/unitM,.5/unitM,-0.0});
+    const auto repeated = storage(c.Survey(true),c.domain,signedLevels);
+    Check(repeated.status == Hydrology::Status::Complete && repeated.points.size() == signedLevels.values.size(),
+        "nonadjacent repeated signed-zero levels retain every requested point");
+    if(repeated.points.size() == signedLevels.values.size())
+        for(std::size_t i = 0; i < signedLevels.values.size(); ++i)
+        {
+            const auto single = storage(c.Survey(true),c.domain,c.Levels({signedLevels.values[i]}));
+            Check(single.points.size() == 1 && repeated.points[i].levelM == signedLevels.values[i]*unitM &&
+                std::signbit(repeated.points[i].levelM) == std::signbit(signedLevels.values[i]) &&
+                repeated.points[i].waterAreaM2 == single.points[0].waterAreaM2 &&
+                repeated.points[i].volumeM3 == single.points[0].volumeM3,
+                "duplicate levels preserve original order, zero sign and single-call integral bits");
+        }
+    // The first included cell is missing, followed by NE-only and SW-only
+    // common faces on the next row. Each period owns a different NoData code.
+    c.domain.cells = {{false,0,0},{true,2,5},{true,7,11},{true,13,17}};
+    c.oldHeights.assign(9,-1/unitM); c.oldHeights[6] = 0;
+    c.newHeights.assign(9,0); c.newHeights[5] = std::numeric_limits<double>::quiet_NaN();
+    auto before = c.Survey(false), after = c.Survey(true);
+    before.grid.noData = 0; after.grid.noData = std::numeric_limits<double>::quiet_NaN();
+    const auto partial = compare(before,after,c.domain);
+    Check(partial.status == Hydrology::Status::Partial && partial.covered &&
+        Near(partial.coverage.boundaryAreaM2,55) && Near(partial.coverage.validAreaM2,24) &&
+        Near(partial.coverage.missingAreaM2,31) && Near(partial.coverage.coverageFraction,24.0/55.0) &&
+        partial.indices == std::vector<std::uint32_t>{3,7,4,4,7,8},
+        "mixed half masks after missing cells retain row/half order and independent period NoData");
+    if(partial.covered)
+        Check(Near(partial.covered->depositionM3,24) && Near(partial.covered->erosionM3,0) &&
+            Near(partial.covered->netM3,24), "mixed half masks retain independent horizontal face weights");
+    if(partial.vertexChangeM.size() == 9)
+        for(unsigned i = 0; i < 9; ++i)
+            Check(i == 3 || i == 4 || i == 7 || i == 8 ? Near(partial.vertexChangeM[i],1) :
+                std::isnan(partial.vertexChangeM[i]), "only common half-mask vertices receive metre differences");
+    else Check(false, "partial shared-vertex output retains sample count");
+    const auto currentOnly = storage(after,c.domain,c.Levels({1/unitM}));
+    Check(currentOnly.status == Hydrology::Status::Partial && currentOnly.points.size() == 1 &&
+        Near(currentOnly.coverage.validAreaM2,31) && Near(currentOnly.coverage.missingAreaM2,24) &&
+        Near(currentOnly.points[0].waterAreaM2,31) && Near(currentOnly.points[0].volumeM3,31),
+        "storage half masks use only the current period marker, retaining real zero elevations");
+    c.oldHeights.assign(9,0);
+    before = c.Survey(false); before.grid.noData = 0;
+    const auto noCommon = compare(before,after,c.domain);
+    Check(noCommon.status == Hydrology::Status::NoCoverage && !noCommon.covered &&
+        noCommon.indices.empty() && noCommon.vertexChangeM.empty() &&
+        Near(noCommon.coverage.boundaryAreaM2,55) && Near(noCommon.coverage.missingAreaM2,55),
+        "all-missing previous period has no common faces despite valid current faces");
 }
 void CheckSharedVertices()
 {

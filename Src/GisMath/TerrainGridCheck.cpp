@@ -88,6 +88,26 @@ int CheckTerrainGrid()
         check(grid.Height(110.001, 30) == 12, "non-square outer boundary");
     }
     {
+        const std::vector<double> heights{4, 5, 6, 7, 8, 9};
+        auto view = viewOf(heights); view.rows = 3;
+        const GisMath::TerrainGrid grid(view);
+        const std::vector<std::uint32_t> expected{0,2,3,0,3,1, 2,4,5,2,5,3};
+        check(grid.IsValid() && grid.BuildIndices() == expected,
+            "three-row topology preserves exact north-first row-switch order");
+        std::vector<std::uint32_t> visited;
+        check(grid.ForEachTriangle([&](std::uint32_t, std::uint32_t, unsigned,
+            const std::array<std::uint32_t,3>& triangle, bool valid)
+        {
+            check(valid == grid.IsValidTriangle(triangle), "visitor validity agrees with triangle validation");
+            if(valid) visited.insert(visited.end(),triangle.begin(),triangle.end());
+        }) && visited == expected, "visitor order agrees with exported indices across row switch");
+        auto masked = heights; masked[1] = -9999;
+        view.elevations = masked.data(); view.noData = -9999;
+        const GisMath::TerrainGrid maskedGrid(view);
+        check(maskedGrid.BuildIndices() == std::vector<std::uint32_t>{0,2,3, 2,4,5,2,5,3},
+            "non-square row transition remains ordered across a missing-mask change");
+    }
+    {
         const double nan = std::numeric_limits<double>::quiet_NaN();
         const std::vector<double> heights{-10, 0, nan, 20};
         auto view = viewOf(heights); view.noData = nan;
@@ -97,6 +117,45 @@ int CheckTerrainGrid()
         view.noData.reset();
         check(GisMath::TerrainGrid(view).ValidationError() == GisMath::TerrainGridError::Elevation,
             "undeclared NaN is invalid data");
+    }
+    {
+        const double nan = std::numeric_limits<double>::quiet_NaN();
+        const std::vector<double> heights{1,nan,nan, 2,3,nan, nan,nan,nan};
+        const GisMath::TerrainGrid grid({3,3,110,30,.001,.001,heights.data(),heights.size(),nan});
+        const std::vector<std::uint32_t> expected{0,3,4};
+        check(grid.IsValid() && grid.BuildIndices() == expected,
+            "sparse NaN grid retains its sole complete local face");
+        std::vector<std::uint32_t> visited;
+        check(grid.ForEachTriangle([&](std::uint32_t, std::uint32_t, unsigned,
+            const std::array<std::uint32_t,3>& triangle, bool valid)
+        {
+            check(valid == grid.IsValidTriangle(triangle), "NaN face validity agrees with public validator");
+            if(valid) visited.insert(visited.end(),triangle.begin(),triangle.end());
+        }) && visited == expected && grid.Sample(110.00025,30.00125).status == GisMath::TerrainGridStatus::Valid &&
+            grid.Sample(110.002,30).status == GisMath::TerrainGridStatus::NoData,
+            "sparse NaN visitor, output order, local sample, and missing area agree");
+        const std::vector<double> skippedRow{nan,nan,nan, nan,5,6, nan,8,9};
+        const GisMath::TerrainGrid skipped({3,3,110,30,.001,.001,skippedRow.data(),skippedRow.size(),nan});
+        check(skipped.BuildIndices() == std::vector<std::uint32_t>{4,7,8,4,8,5},
+            "all-missing row is skipped while the next row keeps absolute indices");
+    }
+    {
+        for(unsigned count : {31u,32u,33u})
+        {
+            const unsigned rows = count == 33 ? 18 : 17;
+            std::vector<double> heights(std::size_t(rows)*2,1.0);
+            if(count%2) heights[1] = -9999;
+            const GisMath::TerrainGrid grid({2,rows,110,30,.001,.001,heights.data(),heights.size(),-9999});
+            std::vector<std::uint32_t> expected;
+            const bool visited = grid.ForEachTriangle([&](std::uint32_t, std::uint32_t, unsigned,
+                const std::array<std::uint32_t,3>& triangle, bool valid)
+            {
+                check(valid == grid.IsValidTriangle(triangle), "narrow-grid visitor validity matches public validator");
+                if(valid) expected.insert(expected.end(),triangle.begin(),triangle.end());
+            });
+            check(visited && expected.size() == count*3 && grid.BuildIndices() == expected,
+                "narrow-grid odd/even face count preserves first-row face order");
+        }
     }
     {
         const std::vector<double> heights{-10, 0, 10, 20};
@@ -205,19 +264,75 @@ int CheckTriangleMesh();
 int CheckSimplePolygon();
 namespace
 {
+std::vector<Math::SimplePolygonPoint> BenchmarkRing(unsigned n, bool convex)
+{
+    std::vector<Math::SimplePolygonPoint> ring;
+    for(unsigned i = 0; i < n; ++i)
+    {
+        const double angle = 6.2831853071795864769*i/n;
+        const double radius = convex ? 100 : (i%2 ? 90 : 100);
+        ring.push_back({radius*std::cos(angle),radius*std::sin(angle),7});
+    }
+    return ring;
+}
+std::vector<double> BenchmarkHeights(unsigned n, bool marked,
+    std::vector<std::array<double,3>>* vertices = nullptr)
+{
+    std::vector<double> heights;
+    heights.reserve(std::size_t(n)*n);
+    if(vertices) { vertices->clear(); vertices->reserve(std::size_t(n)*n); }
+    for(unsigned row = 0; row < n; ++row) for(unsigned col = 0; col < n; ++col)
+    {
+        const double height = (row*17+col*31)%97 * .125 - 6 + row*.002;
+        heights.push_back(marked && (row*7+col*11)%101 == 23 ? -9999 : height);
+        if(vertices) vertices->push_back({double(col),double(n-1-row),height});
+    }
+    return heights;
+}
+CheckBenchmark::Values PolygonValues(const Math::SimplePolygonMesh& result, unsigned n)
+{
+    CheckBenchmark::Values values;
+    values.Require(result.vertices.size() == n && result.indices.size() == (n-2)*3);
+    values.Add(double(result.vertices.size()));
+    for(const auto& vertex : result.vertices) { values.Add(vertex.x); values.Add(vertex.y); values.Add(vertex.z); }
+    values.Add(double(result.indices.size()));
+    for(auto index : result.indices) { values.Require(index < result.vertices.size()); values.Add(double(index)); }
+    return values;
+}
+bool RunIndexBenchmark(const char* name, int repeats, const GisMath::TerrainGrid& grid,
+    const std::vector<std::uint32_t>& expected)
+{
+    return CheckBenchmark::Run(name,repeats,[&]() { return grid.BuildIndices(); },[&](const auto& result)
+    {
+        CheckBenchmark::Values values;
+        values.Require(!result.empty() && result.size()%3 == 0 && result == expected);
+        values.Add(double(result.size()));
+        for(std::size_t i = 0; i < result.size(); ++i)
+        {
+            values.Add(double(result[i]));
+            if(i%3 == 2)
+                values.Require(grid.IsValidTriangle({result[i-2],result[i-1],result[i]}));
+        }
+        return values;
+    });
+}
+bool RunPolygonBenchmark(const char* name, const CheckBenchmark::Options& options, bool convex)
+{
+    const auto ring = BenchmarkRing(options.size,convex);
+    return CheckBenchmark::Run(name,options.repeats,[&]()
+    {
+        Math::SimplePolygonMesh result;
+        if(!Math::TriangulateSimplePolygon(ring,result)) result.indices.clear();
+        return result;
+    },[&](const auto& result) { return PolygonValues(result,options.size); });
+}
 bool BenchmarkTerrain(const CheckBenchmark::Options& options)
 {
     using CheckBenchmark::Values;
     using Point = std::array<double,3>;
     const auto n = options.size;
-    std::vector<double> heights;
     std::vector<Point> vertices;
-    for(unsigned row = 0; row < n; ++row) for(unsigned col = 0; col < n; ++col)
-    {
-        const double height = (row*17+col*31)%97 * .125 - 6 + row*.002;
-        heights.push_back((row*7+col*11)%101 == 23 ? -9999 : height);
-        vertices.push_back({double(col), double(n-1-row), height});
-    }
+    const auto heights = BenchmarkHeights(n,true,&vertices);
     const GisMath::TerrainGrid grid({n,n,110,30,.0001,.0001,heights.data(),heights.size(),-9999});
     if(!grid.IsValid()) return false;
     std::vector<std::array<double,2>> queries;
@@ -247,15 +362,7 @@ bool BenchmarkTerrain(const CheckBenchmark::Options& options)
         return values;
     });
     const auto indices = grid.BuildIndices();
-    const auto indexValues = [&](const auto& result)
-    {
-        Values values;
-        values.Require(!result.empty() && result.size()%3 == 0 && result.size() == indices.size());
-        values.Add(double(result.size()));
-        for(auto index : result) { values.Require(index < heights.size()); values.Add(double(index)); }
-        return values;
-    };
-    ok = CheckBenchmark::Run("indices", options.repeats, [&]() { return grid.BuildIndices(); }, indexValues) && ok;
+    ok = RunIndexBenchmark("indices",options.repeats,grid,indices) && ok;
     Math::TriangleMeshIndex mesh;
     mesh.Build(vertices, indices); // Building the acceleration structure is untimed.
     const auto sampled = sample();
@@ -284,28 +391,42 @@ bool BenchmarkTerrain(const CheckBenchmark::Options& options)
         }
         return values;
     }) && ok;
-    std::vector<Math::SimplePolygonPoint> ring;
-    for(unsigned i = 0; i < n; ++i)
+    ok = RunPolygonBenchmark("polygon",options,false) && ok;
+    return ok;
+}
+bool BenchmarkTerrainGeometry(const CheckBenchmark::Options& options)
+{
+    const unsigned n = options.size;
+    const auto complete = BenchmarkHeights(n,false);
+    const auto runIndices = [&](const char* name, const std::vector<double>& heights,
+        std::optional<double> marker)
     {
-        const double angle = 6.2831853071795864769*i/n;
-        const double radius = i%2 ? 90 : 100;
-        ring.push_back({radius*std::cos(angle),radius*std::sin(angle),7});
-    }
-    ok = CheckBenchmark::Run("polygon", options.repeats, [&]()
-    {
-        Math::SimplePolygonMesh result;
-        if(!Math::TriangulateSimplePolygon(ring,result)) result.indices.clear();
-        return result;
-    }, [&](const auto& result)
-    {
-        Values values;
-        values.Require(result.vertices.size() == n && result.indices.size() == (n-2)*3);
-        values.Add(double(result.vertices.size()));
-        for(const auto& vertex : result.vertices) { values.Add(vertex.x); values.Add(vertex.y); values.Add(vertex.z); }
-        values.Add(double(result.indices.size()));
-        for(auto index : result.indices) { values.Require(index < result.vertices.size()); values.Add(double(index)); }
-        return values;
-    }) && ok;
+        const GisMath::TerrainGrid grid({n,n,110,30,.0001,.0001,heights.data(),heights.size(),marker});
+        if(!grid.IsValid()) return false;
+        std::vector<std::uint32_t> expected;
+        bool consistent = true;
+        const bool visited = grid.ForEachTriangle([&](std::uint32_t, std::uint32_t, unsigned,
+            const std::array<std::uint32_t,3>& triangle, bool valid)
+        {
+            const bool present = grid.IsValidTriangle(triangle);
+            consistent = consistent && valid == present;
+            if(present) expected.insert(expected.end(),triangle.begin(),triangle.end());
+        });
+        if(!visited || !consistent || expected.empty() || grid.BuildIndices() != expected) return false;
+        return RunIndexBenchmark(name,options.repeats,grid,expected);
+    };
+    bool ok = runIndices("indices",BenchmarkHeights(n,true),-9999.0);
+    ok = RunPolygonBenchmark("polygon",options,false) && ok;
+    ok = runIndices("indices_dense",complete,std::nullopt) && ok;
+    ok = runIndices("indices_marked",complete,-9999.0) && ok;
+    std::vector<double> sparse(std::size_t(n)*n,std::numeric_limits<double>::quiet_NaN());
+    sparse[0] = complete[0]; sparse[n] = complete[n]; sparse[n+1] = complete[n+1];
+    ok = runIndices("indices_sparse",sparse,std::numeric_limits<double>::quiet_NaN()) && ok;
+    std::vector<double> islands(std::size_t(n)*n,std::numeric_limits<double>::quiet_NaN());
+    for(unsigned row = 0; row < n; ++row) for(unsigned col = 0; col < n; ++col)
+        if(row%16 < 2 && col%16 < 2) islands[row*n+col] = complete[row*n+col];
+    ok = runIndices("indices_islands",islands,std::numeric_limits<double>::quiet_NaN()) && ok;
+    ok = RunPolygonBenchmark("polygon_convex",options,true) && ok;
     return ok;
 }
 }
@@ -314,12 +435,13 @@ int main(int argc, char** argv)
     if(argc > 1)
     {
         CheckBenchmark::Options options;
-        if(!CheckBenchmark::Parse(argc,argv,options))
+        const bool geometry = CheckBenchmark::Parse(argc,argv,options,"--benchmark-geometry");
+        if(!geometry && !CheckBenchmark::Parse(argc,argv,options))
         {
-            std::fprintf(stderr,"Usage: TerrainCheck [--benchmark [repeats:1..51] [size:3..513]]\n");
+            std::fprintf(stderr,"Usage: TerrainCheck [--benchmark [repeats:1..51] [size:3..513] | --benchmark-geometry [repeats:1..51] [size:3..513]]\n");
             return 2;
         }
-        return BenchmarkTerrain(options) ? 0 : 1;
+        return (geometry ? BenchmarkTerrainGeometry(options) : BenchmarkTerrain(options)) ? 0 : 1;
     }
     const int terrain = CheckTerrainGrid();
     const int mesh = CheckTriangleMesh();
