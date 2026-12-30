@@ -34,6 +34,8 @@
 
 `LBH2XYZ` 与 `XYZ2LBH` 的向量重载共用 `ConvertCoordinates`，每批开始时只读取一次当前椭球，切换不会使同一批点混用两套参数。不同调用之间仍可能切换。跨多个接口的任务若要求使用同一基准，应先选好椭球，在任务结束后再切换。不同线程不能独立指定各自的进程默认值。
 
+`GLOBAL2LOCAL` 和 `LOCAL2GLOBAL` 的矩阵重载共用 [LocalRotation](Src/GisMath_Transform.cpp)。在栈上从单位阵依次调用 SOFA `iauRz(lon)` 和 `iauRy(-lat)`，把行重排为东、北、天。逆向在构造结果矩阵前原地转置，避免额外生成旋转矩阵和乘积临时量。
+
 `GLOBAL2LOCAL` 与 `LOCAL2GLOBAL` 的向量重载共用 `TransformCoordinates`，分别选取正向或逆向矩阵，调用 Math 的 `CVecMat::IsValid` 和 `CalReault`。这两组批量接口都支持原地转换。输出较短时按需扩容，较长时保留末尾未使用的分量。
 
 | 枚举 | 参数来源 |
@@ -65,6 +67,7 @@
 ## 使用边界
 
 - 批量坐标转换要求非空且分量数为 3 的倍数，调用方应检查布尔返回值。带姿态的偏移重载转换失败时返回 `-1`。部分旧的 `int` 接口固定返回 `0`，不能靠返回值发现所有非法输入。
+- `CalBaiserF` 和 `CalArcLen` 共用 [InverseGeodesic](Src/GisMath_Geographic.cpp)，每次反算读取一次当前椭球。只求弧长时不给 `geod_inverse` 传方位输出，省去方位角求值和归一化。`WGS842GJC02` 的经纬偏移共用根式、乘积和相同的正弦项。
 - `CalBaiserF` 的第二个方位遵循 [geod_inverse](Inc/geodesic.h) 的终点前进方向。需要从终点指向起点的方位时，可交换起终点后读取第一个方位。
 - 射线求交主要用于从椭球外部向地面投射。起点在椭球内部时，当前选根逻辑可能取到反方向的交点。判断两点间的遮挡还要比较交点距离与线段长度，见 [InsertEllipseEarth](../SatelliteToolKit/Src/SatelliteToolKitCommon.cpp)。
 

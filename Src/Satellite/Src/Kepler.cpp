@@ -19,6 +19,32 @@ static const double eps_mach(numeric_limits<double>::epsilon());
 #define SQRT_2 1.41421356
 
 namespace {
+CVector CorrectShortPeriod(const CVector& elements, bool toInstant)
+{
+    if(elements.Size() < 6)
+        return CVector(0.,0.,0.,0.,0.,0.);
+    CVector result(6);
+
+    double terms[6],as2;
+    Short2(elements,terms,as2);
+    if(!toInstant)
+    {
+        for(double& term : terms)
+            term = -term;
+        as2 = -as2;
+    }
+    result(0) = elements(0) + terms[0] + as2;
+    result(2) = elements(2) + terms[1];
+    result(3) = elements(3) + terms[2];
+    const double ksi = elements(1)*cos(elements(4)) + terms[3];
+    const double eta = elements(1)*sin(elements(4)) + terms[4];
+    const double lamda = elements(4) + elements(5) + terms[5];
+    result(1) = sqrt(ksi*ksi + eta*eta);
+    result(4) = iauAnp(atan2(eta,ksi));
+    result(5) = iauAnp(lamda - result(4));
+    return result;
+}
+
 bool PrepareRelativeFrame(const double& dGM, const CVector& vKepTarget,
                           CVector& rt, CVector& vt, CMatrix& Coti, CVector& w)
 {
@@ -446,84 +472,13 @@ CVector CKepler::CIR(const CVector &vKepTarget, const CVector& vPV, const double
 /// 将瞬时根数转换成平根数
 CVector CKepler::Instant2Mean(const CVector &rIKep)
 {
-    double ST[6],AS2;
-    CVector ME(6);
-    if(rIKep.Size() < 6)
-    {
-        return(ME);
-    }
-
-    int count=0;
-    double aeps,ksieps,etaeps,ieps,oeps,lmdeps;
-    double a2,ksi2,eta2,i2,o2,lamda2;
-    double ksi = rIKep(1)*cos(rIKep(4));
-    double eta = rIKep(1)*sin(rIKep(4));
-    double lamda = Modulo(rIKep(4) + rIKep(5),D2PI);
-    double mksi,meta,mlamda;
-
-    while(true)
-    {
-        Short2(rIKep,ST,AS2);
-        a2 = ME(0) + ST[0] + AS2;
-        i2 = ME(2) + ST[1];
-        o2 = ME(3) + ST[2];
-        ksi2 = ME(1)*cos(ME(4)) + ST[3];
-        eta2 = ME(1)*sin(ME(4)) + ST[4];
-        lamda2 = ME(4) + ME(5) + ST[5];
-        aeps = a2 - rIKep(0);
-        ieps = i2 - rIKep(2);
-        oeps = Modulo(o2 - rIKep(3),D2PI);
-        ksieps = ksi2 - ksi;
-        etaeps = eta2 - eta;
-        lmdeps = Modulo(lamda2 - lamda,D2PI);
-
-        if( fabs(aeps)<1e-6 && fabs(ksieps)<1e-10 && fabs(etaeps)<1e-10
-         && fabs(ieps)<1e-8 && fabs(oeps)<1e-8 && fabs(lmdeps)<1e-8 )
-        {
-            break;
-        }
-
-        /// 最多循环 50次
-        if( ++count>50 )
-        {
-            break;
-        }
-
-        ME(0) = rIKep(0) - ST[0] - AS2;
-        ME(2) = rIKep(2) - ST[1];
-        ME(3) = rIKep(3) - ST[2];
-        mksi = rIKep(1)*cos(rIKep(4)) - ST[3];
-        meta = rIKep(1)*sin(rIKep(4)) - ST[4];
-        mlamda = rIKep(4) + rIKep(5) - ST[5];
-        ME(1) = sqrt(mksi*mksi+meta*meta);
-        ME(4) = iauAnp(atan2(meta,mksi));
-        ME(5) = iauAnp(mlamda-ME(4));
-    }
-    return (ME);
+    return CorrectShortPeriod(rIKep,false);
 }
 
 /// 将平根数转换成瞬时根数
 CVector CKepler::Mean2Instant(const CVector &rMKep)
 {
-    CVector InstKepler(6);
-    if(rMKep.Size() < 6)
-    {
-        return(InstKepler);
-    }
-
-    double ShortTerm[6],as2;//ShortTerm[6]:短周期项,as2:半长轴的二阶短周期项
-    Short2(rMKep,ShortTerm,as2);
-
-    InstKepler(0) = rMKep(0) + ShortTerm[0] + as2;
-    InstKepler(2) = rMKep(2) + ShortTerm[1];
-    InstKepler(3) = rMKep(3) + ShortTerm[2];
-    double ksi = rMKep(1)*cos(rMKep(4)) + ShortTerm[3];
-    double eta = rMKep(1)*sin(rMKep(4)) + ShortTerm[4];
-    double lamda = rMKep(4) + rMKep(5) + ShortTerm[5];
-    InstKepler(1) = sqrt(ksi*ksi + eta*eta);
-    InstKepler(4) = iauAnp(atan2(eta,ksi));
-    InstKepler(5) = iauAnp(lamda - InstKepler(4));
-    return (InstKepler);
+    return CorrectShortPeriod(rMKep,true);
 }
 
 /// 计算真近点角
@@ -543,17 +498,19 @@ double CKepler::TrueAnom(double de, double dM)
 /// 真近点角转平近点角
 double CKepler::MeanAnom(double da, double de, double dT)
 {
-    double r = da*(1-de*de)/(1+de*cos(dT));
+    const double cosT = cos(dT);
+    const double e2 = de*de;
+    double r = da*(1-e2)/(1+de*cosT);
     // 对于椭圆和双曲线，下式在形式上基本相同，只是在根号下差一个符号，只要对1-e^2取绝对值就可以了
     double E;
     if(de<1.0)
     {
-        E = iauAnp(atan2(r*sin(dT)/da/sqrt(1-de*de),r/da*cos(dT)+de));
+        E = iauAnp(atan2(r*sin(dT)/da/sqrt(1-e2),r/da*cosT+de));
         return(E - de*sin(E));
     }
     else if(de>1.0)
     {
-        double x = (-r*sin(dT)/da/sqrt(de*de-1)) / (r/da*cos(dT)+de);
+        double x = (-r*sin(dT)/da/sqrt(e2-1)) / (r/da*cosT+de);
         E = 0.5*log((1+x)/(1-x));
         return(de*sinh(E) - E);
     }

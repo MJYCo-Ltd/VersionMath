@@ -2,6 +2,24 @@
 #include "GisMath_Common.h"
 
 namespace {
+Math::CMatrix LocalRotation(double lon, double lat, bool inverse)
+{
+    double rotation[3][3];
+    iauIr(rotation);
+    iauRz(lon, rotation);
+    iauRy(-lat, rotation);
+    double enu[3][3];
+    for (int j = 0; j < 3; ++j)
+    {
+        enu[0][j] = rotation[1][j];
+        enu[1][j] = rotation[2][j];
+        enu[2][j] = rotation[0][j];
+    }
+    if (inverse)
+        iauTr(enu, enu);
+    return Math::CMatrix(enu, 3, 3);
+}
+
 Math::CMatrix LocalOffsetRotation(double azim, double elev, double roll)
 {
     return Math::CVecMat::R_z(azim) * Math::CVecMat::R_x(-elev)
@@ -93,27 +111,13 @@ bool GisMath::LOCAL2GLOBAL(double dL, double dB, const Math::CVector &vLocal, Ma
 /// 将全局坐标转成局部坐标
 Math::CMatrix GisMath::GLOBAL2LOCAL(double dL, double dB)
 {
-    double  Aux;
-
-    // Transformation to Zenith-East-North System
-    Math::CMatrix M = Math::CVecMat::R_y(-dB)*Math::CVecMat::R_z(dL);
-
-    // Cyclic shift of rows 0,1,2 to 1,2,0 to obtain East-North-Zenith system
-    for (int j=0; j<3; ++j)
-    {
-        Aux=M(0,j);
-        M(0,j)=M(1,j);
-        M(1,j)=M(2,j);
-        M(2,j)= Aux;
-    }
-
-    return(M);
+    return LocalRotation(dL, dB, false);
 }
 
 /// 局部坐标转成全局坐标
 Math::CMatrix GisMath::LOCAL2GLOBAL(double dL, double dB)
 {
-    return (Math::CVecMat::Transp(GLOBAL2LOCAL(dL,dB)));
+    return LocalRotation(dL, dB, true);
 }
 
 /// 根据给定的地理坐标，俯仰、方位、距离，计算所求点的地理坐标
@@ -206,13 +210,15 @@ bool GisMath::WGS842GJC02(double& dLon,double& dLat)
     double x=dLon - 105.0;
     double y=dLat - 35.0;
 
-    double dTempLat = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + 0.1 * x * y + 0.2 * sqrt(abs(x));
-    dTempLat += (20.0 * sin(6.0 * x * DPI) + 20.0 * sin(2.0 * x * DPI)) * 2.0 / 3.0;
+    const double rootX = sqrt(abs(x));
+    const double xyTerm = 0.1 * x * y;
+    double dTempLat = -100.0 + 2.0 * x + 3.0 * y + 0.2 * y * y + xyTerm + 0.2 * rootX;
+    double dTempLon = 300.0 + x + 2.0 * y + 0.1 * x * x + xyTerm + 0.1 * rootX;
+    const double common = (20.0 * sin(6.0 * x * DPI) + 20.0 * sin(2.0 * x * DPI)) * 2.0 / 3.0;
+    dTempLat += common;
+    dTempLon += common;
     dTempLat += (20.0 * sin(y * DPI) + 40.0 * sin(y / 3.0 * DPI)) * 2.0 / 3.0;
     dTempLat += (160.0 * sin(y / 12.0 * DPI) + 320 * sin(y * DPI / 30.0)) * 2.0 / 3.0;
-
-    double dTempLon = 300.0 + x + 2.0 * y + 0.1 * x * x + 0.1 * x * y + 0.1 * sqrt(abs(x));
-    dTempLon += (20.0 * sin(6.0 * x * DPI) + 20.0 * sin(2.0 * x * DPI)) * 2.0 / 3.0;
     dTempLon += (20.0 * sin(x * DPI) + 40.0 * sin(x / 3.0 * DPI)) * 2.0 / 3.0;
     dTempLon += (150.0 * sin(x / 12.0 * DPI) + 300.0 * sin(x / 30.0 * DPI)) * 2.0 / 3.0;
 

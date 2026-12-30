@@ -208,11 +208,14 @@ double StationElevation(const StationFrame& station, const Pos& targetEcf, Pos* 
                         targetEcf.dY-station.position.dY,
                         targetEcf.dZ-station.position.dZ};
     if (offset) *offset = {global[0],global[1],global[2]};
-    double rotation[3][3], local[3];
-    for (int i=0; i<3; ++i)
+    double local[3];
+    // Match iauRxp's accumulation order while reading the const station matrix.
+    for (int i=0; i<3; ++i) {
+        double sum = 0.0;
         for (int j=0; j<3; ++j)
-            rotation[i][j] = station.globalToLocal[i][j];
-    iauRxp(rotation,global,local);
+            sum += station.globalToLocal[i][j]*global[j];
+        local[i] = sum;
+    }
     // Preserve CVecMat::AzEl's quotient and zero-direction NaN semantics.
     return atan(local[2]/sqrt(local[0]*local[0]+local[1]*local[1]));
 }
@@ -258,27 +261,14 @@ CMatrix CalSatMatrix(const CVector& vPV)
     return frame;
 }
 
-bool SatelliteBodyFrame(const PV& state, CMatrix& frame)
+namespace {
+bool BodyFrame(double position[3], double velocityVector[3], CMatrix& frame, double* speed)
 {
-    return SatelliteBodyFrame(SatelliteToolKitDetail::PVToVector(state),frame);
-}
-
-bool SatelliteBodyFrame(const CVector& vPV, CMatrix& frame, double* speed)
-{
-    if (!SatelliteToolKitDetail::FiniteState(vPV))
-        return false;
-    /// 构建卫星本体到全局的转换矩阵
-    CVector Pos(vPV.slice(0,2));
-    CVector rZ = -Pos;
-    CVector V(vPV.slice(3,5));
-
-    CVector rY = CVecMat::Cross(rZ , V);
-    CVector rX = CVecMat::Cross(rY,rZ);
-
-    const double radius = rZ.Length();
-    const double velocity = V.Length();
-    const double normal = rY.Length();
-    const double xLength = rX.Length();
+    double rZ[3] = {-position[0],-position[1],-position[2]}, rY[3], rX[3];
+    iauPxp(rZ,velocityVector,rY);
+    iauPxp(rY,rZ,rX);
+    const double radius = iauPm(rZ), velocity = iauPm(velocityVector);
+    const double normal = iauPm(rY), xLength = iauPm(rX);
     const double relativeMinimum = radius*velocity*1e-12;
     // Math::Normalize leaves axes of length <=1e-7 untouched. A relative
     // angular-momentum check also rejects nearly collinear orbital states.
@@ -288,19 +278,38 @@ bool SatelliteBodyFrame(const CVector& vPV, CMatrix& frame, double* speed)
         normal <= (std::max)(1e-7,relativeMinimum) || xLength <= 1e-7)
         return false;
 
-    rX.Normalize();
-    rY.Normalize();
-    rZ.Normalize();
+    if (xLength != 1.0) iauSxp(1.0/xLength,rX,rX);
+    if (normal != 1.0) iauSxp(1.0/normal,rY,rY);
+    if (radius != 1.0) iauSxp(1.0/radius,rZ,rZ);
 
     frame.Resize(3,3);
-    frame.SetRow(0,rX);
-    frame.SetRow(1,rY);
-    frame.SetRow(2,rZ);
+    for (int i=0; i<3; ++i)
+    {
+        frame(0,i) = rX[i];
+        frame(1,i) = rY[i];
+        frame(2,i) = rZ[i];
+    }
     if (speed)
         *speed = velocity;
     return true;
 }
 
+}
+bool SatelliteBodyFrame(const PV& state, CMatrix& frame)
+{
+    if (!SatelliteToolKitDetail::FinitePosition(state.stP) ||
+        !SatelliteToolKitDetail::FinitePosition(state.stV)) return false;
+    double position[3]={state.stP.dX,state.stP.dY,state.stP.dZ};
+    double velocity[3]={state.stV.dX,state.stV.dY,state.stV.dZ};
+    return BodyFrame(position,velocity,frame,nullptr);
+}
+bool SatelliteBodyFrame(const CVector& state, CMatrix& frame, double* speed)
+{
+    if (!SatelliteToolKitDetail::FiniteState(state)) return false;
+    double position[3]={state(0),state(1),state(2)};
+    double velocity[3]={state(3),state(4),state(5)};
+    return BodyFrame(position,velocity,frame,speed);
+}
 Math::YPRROTATE SatelliteToolKitDetail::RotationOrder(RotateType rotation)
 {
     switch (rotation) {

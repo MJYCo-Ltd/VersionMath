@@ -72,12 +72,13 @@ static int RunBenchmark(int argc, char *argv[])
     int minutes = 240;
     const std::string mode=argc>4 ? argv[4] : "pdop";
     const bool orbital=mode=="kepler" || mode=="j2";
+    const bool local=mode=="quat" || mode=="geo" || mode=="anomaly" || mode=="footprint";
     if(argc > 2) repeats = std::atoi(argv[2]);
     if(argc > 3) minutes = std::atoi(argv[3]);
     if(repeats < 1 || repeats > 100 || minutes < 1 || minutes > 1440 ||
-       (mode!="pdop" && mode!="mixed" && mode!="visible" && !orbital) || argc>6 || (orbital && argc>5))
+       (mode!="pdop" && mode!="mixed" && mode!="visible" && !orbital && !local) || argc>6 || ((orbital || local) && argc>5))
     {
-        std::cerr << "Usage: --benchmark [repeats 1..100] [minutes 1..1440] [pdop|mixed|visible|kepler|j2] [dataRoot (pdop/mixed/visible only)] [--samples]\n";
+        std::cerr << "Usage: --benchmark [repeats 1..100] [minutes/batches 1..1440] [pdop|mixed|visible|kepler|j2|quat|geo|anomaly|footprint] [dataRoot (pdop/mixed/visible only)] [--samples]\n";
         return 2;
     }
     if(argc>5)
@@ -88,7 +89,7 @@ static int RunBenchmark(int argc, char *argv[])
     const BJTime start(2024,1,1,12,0,0,0);
     BJTime end;
     std::vector<Satellite_Element> sats;
-    if(!orbital)
+    if(!orbital && !local)
     {
         GisMath::InitGis(GisMath::WGS_84);
         const Aerospace::CDate normalized(start.nYear,start.uMonth,start.uDay,
@@ -107,12 +108,72 @@ static int RunBenchmark(int argc, char *argv[])
     if(mode=="kepler") kepler.reset(new Satellite::CKepler(7000000,0.001,0.4,0.7,1.1,0.3));
     if(mode=="j2") j2.reset(new Satellite::CJ2(7000000,0.001,0.4,0.7,1.1,0.3));
     const Pos station={-70.0,40.0,0.0};
-    const size_t expected=orbital ? static_cast<size_t>(2*minutes+1)*6 :
+    if(mode=="geo" || mode=="footprint") GisMath::InitGis(GisMath::WGS_84);
+    const size_t expected=local ? static_cast<size_t>(minutes)*(mode=="geo" ? 5 : mode=="footprint" ? 3 : mode=="anomaly" ? 13 : 1) :
+        orbital ? static_cast<size_t>(2*minutes+1)*6 :
         mode=="visible" ? 30u : static_cast<size_t>(minutes+1);
     const auto validValue=[&](double value) {
-        return std::isfinite(value) && (orbital || mode=="visible" || value>0.0);
+        return std::isfinite(value) && (orbital || local || mode=="visible" || value>0.0);
     };
     const auto sample=[&]() {
+        if(local)
+        {
+            std::vector<double> values;
+            values.reserve(expected);
+            Math::CQuaternion quaternion;
+            for(int batch=0;batch<minutes;++batch)
+            {
+                const double phase=batch*0.001;
+                if(mode=="quat")
+                {
+                    quaternion.SetX(0.2+phase); quaternion.SetY(-0.3);
+                    quaternion.SetZ(0.4); quaternion.SetS(1.2);
+                    values.push_back(quaternion.GetMatrix()(0,1));
+                }
+                else if(mode=="geo")
+                {
+                    const double lon=1.8+phase*0.01,lat=0.5+phase*0.01;
+                    values.push_back(GisMath::GLOBAL2LOCAL(lon,lat)(0,0));
+                    values.push_back(GisMath::LOCAL2GLOBAL(lon,lat)(1,2));
+                    values.push_back(GisMath::CalArcLen(lon,lat,lon+0.01,lat-0.005,GisMath::M));
+                    double gcjLon=lon*DR2D,gcjLat=lat*DR2D;
+                    if(!GisMath::WGS842GJC02(gcjLon,gcjLat)) return std::vector<double>();
+                    values.push_back(gcjLon); values.push_back(gcjLat);
+                }
+                else if(mode=="anomaly")
+                {
+                    double sum=0;
+                    for(int query=0;query<64;++query)
+                    {
+                        const double trueAnomaly=0.1+phase*0.1+query*0.001;
+                        sum+=Satellite::CKepler::MeanAnom(7000000,0.2,trueAnomaly);
+                        sum+=Satellite::CKepler::MeanAnom(-7000000,1.5,trueAnomaly);
+                    }
+                    values.push_back(sum);
+                    const Math::CVector elements(7000000,0.05,0.5,0.7,0.4,1.1+phase*0.1);
+                    for(const Math::CVector& converted:{Satellite::CKepler::Instant2Mean(elements),Satellite::CKepler::Mean2Instant(elements)})
+                    {
+                        if(converted.Size()!=6) return std::vector<double>();
+                        for(int axis=0;axis<6;++axis) values.push_back(converted(axis));
+                    }
+                }
+                else
+                {
+                    const PV nadir={{7000000,0,0},{0,7500,0}};
+                    const std::vector<Pos> points=IntersectCircle(nadir,Pos{0.01+phase*0.01,0.02,0},Rota_PRY,10*DD2R,6*DD2R);
+                    if(points.empty()) return std::vector<double>();
+                    double longitude=0,latitude=0;
+                    for(const Pos& point:points)
+                    {
+                        if(!std::isfinite(point.dX) || !std::isfinite(point.dY) || !std::isfinite(point.dZ)) return std::vector<double>();
+                        longitude+=point.dX; latitude+=point.dY;
+                    }
+                    values.push_back(static_cast<double>(points.size()));
+                    values.push_back(longitude); values.push_back(latitude);
+                }
+            }
+            return values;
+        }
         if(orbital)
         {
             std::vector<double> values;
@@ -168,9 +229,10 @@ static int RunBenchmark(int argc, char *argv[])
     std::cout << std::setprecision(17);
     if(mode=="visible") std::cout << "VisiblePeriod benchmark: shapes=2";
     else if(orbital) std::cout << mode << " benchmark: states=" << 2*minutes+1;
+    else if(local) std::cout << mode << " benchmark: batches=" << minutes;
     else std::cout << "PDOP benchmark: sats=" << sats.size();
     std::cout << " samples=" << expected << " repeats=" << repeats;
-    if(mode!="visible") std::cout << " minutes=" << minutes;
+    if(mode!="visible" && !local) std::cout << " minutes=" << minutes;
     std::cout << " median_ms=" << median << " checksum=" << checksum << '\n';
     if(printSamples)
     {
@@ -178,7 +240,7 @@ static int RunBenchmark(int argc, char *argv[])
         for(size_t i=0;i<warm.size();++i) std::cout << (i ? " " : "") << warm[i];
         std::cout << '\n';
     }
-    if(!orbital) CloseSatelliteToolKit();
+    if(!orbital && !local) CloseSatelliteToolKit();
     return 0;
 }
 

@@ -9,9 +9,11 @@
 #include <new>
 #include <stdexcept>
 #include <system_error>
+#include <utility>
 #include <sofa.h>
 #include <VersionMathCommon.h>
 #include <Math/VecMat.h>
+#include <Math/MathCommonAlgorithm.h>
 #include <Satellite/CoorSys.h>
 #include <Satellite/SGP4.h>
 #include <SatelliteToolKit/SatelliteToolKit.h>
@@ -50,7 +52,8 @@ unsigned int WorkerCount(size_t samples, size_t satellites)
 }
 
 template<class Block>
-bool RunPDOPTimeBlocks(size_t samples, size_t satellites, const Block& block)
+bool RunPDOPTimeBlocks(size_t samples, size_t satellites, const Block& block,
+                       std::vector<Satellite::CKepler> twoBody)
 {
     // Tasks finish before this function returns and before the caller's state dies.
     ParallelLease lease;
@@ -61,14 +64,19 @@ bool RunPDOPTimeBlocks(size_t samples, size_t satellites, const Block& block)
             workers = 1;
     }
     if (workers == 1)
-        return block(0,samples);
+        return block(0,samples,std::move(twoBody));
     std::vector<std::future<bool>> tasks;
     tasks.reserve(workers);
     for (unsigned int worker=0; worker<workers; ++worker) {
         const size_t first = samples/workers*worker +
                              (std::min)(samples%workers,static_cast<size_t>(worker));
         const size_t last = first + samples/workers + (worker < samples%workers);
-        tasks.emplace_back(std::async(std::launch::async | std::launch::deferred,block,first,last));
+        if (worker+1 == workers)
+            tasks.emplace_back(std::async(std::launch::async | std::launch::deferred,
+                                         block,first,last,std::move(twoBody)));
+        else
+            tasks.emplace_back(std::async(std::launch::async | std::launch::deferred,
+                                         block,first,last,twoBody));
     }
     bool success = true;
     for (auto& task : tasks)
@@ -98,6 +106,7 @@ std::vector<double> CalPDOP(const std::vector<Satellite_Element>& satellites,
     try {
         std::vector<std::unique_ptr<Satellite::CSGP4>> tle(satellites.size());
         bool needsTeme = false, needsJ2000 = false;
+        size_t twoBodyCount = 0;
         for (size_t j=0; j<satellites.size(); ++j) {
             const Satellite_Element& one = satellites[j];
             if (one.elemType == SAT_TLE) {
@@ -107,6 +116,7 @@ std::vector<double> CalPDOP(const std::vector<Satellite_Element>& satellites,
                 needsTeme = true;
             } else if (one.elemType == SAT_TWOBODY) {
                 needsJ2000 = true;
+                ++twoBodyCount;
             } else {
                 return {};
             }
@@ -115,16 +125,18 @@ std::vector<double> CalPDOP(const std::vector<Satellite_Element>& satellites,
         if (grid.count > result.max_size())
             return {};
         result.resize(grid.count);
-        auto block = [&](size_t first, size_t last) -> bool {
-            // CKepler owns mutable output; each block has its own instances.
-            std::vector<std::unique_ptr<Satellite::CKepler>> twoBody(satellites.size());
-            std::vector<double> beginSeconds(satellites.size());
-            for (size_t j=0; j<satellites.size(); ++j)
-                if (!tle[j] && !PrepareTwoBody(satellites[j].stKepler,grid.startMjd,
-                                               beginSeconds[j],twoBody[j]))
-                    return false;
+        std::vector<Satellite::CKepler> twoBody;
+        twoBody.reserve(twoBodyCount);
+        std::vector<double> beginSeconds(satellites.size());
+        for (size_t j=0; j<satellites.size(); ++j)
+            if (!tle[j] && !PrepareTwoBody(satellites[j].stKepler,grid.startMjd,
+                                           beginSeconds[j],twoBody))
+                return {};
+        auto block = [&](size_t first, size_t last,
+                         std::vector<Satellite::CKepler> twoBody) -> bool {
+            // Copies own mutable output and quaternion state for this block.
             Math::CMatrix normal(4,4);
-            Math::CVector teme, direction(3);
+            Math::CVector teme, direction(3), permutation(4), rightHandSide(4);
             for (size_t index=first; index<last; ++index) {
                 const auto time = grid.Sample(index);
                 const double mjd = time.mjd;
@@ -134,6 +146,7 @@ std::vector<double> CalPDOP(const std::vector<Satellite_Element>& satellites,
                                                needsJ2000 ? j2000Matrix : nullptr);
                 double accumulated[16]{};
                 size_t visible = 0;
+                size_t twoBodyIndex = 0;
                 for (size_t j=0; j<satellites.size(); ++j) {
                     const Math::CVector* state;
                     double (*rotation)[3];
@@ -142,7 +155,7 @@ std::vector<double> CalPDOP(const std::vector<Satellite_Element>& satellites,
                         state = &teme;
                         rotation = temeMatrix;
                     } else {
-                        state = &twoBody[j]->CalPV(beginSeconds[j]+elapsed);
+                        state = &twoBody[twoBodyIndex++].CalPV(beginSeconds[j]+elapsed);
                         rotation = j2000Matrix;
                     }
                     if (!FiniteState(*state))
@@ -160,27 +173,33 @@ std::vector<double> CalPDOP(const std::vector<Satellite_Element>& satellites,
                         direction.Normalize();
                         const double row[] = {direction(0),direction(1),direction(2),-1.0};
                         for (int a=0; a<4; ++a)
-                            for (int b=0; b<4; ++b)
+                            for (int b=a; b<4; ++b)
                                 accumulated[a*4+b] += row[a]*row[b];
                         ++visible;
                     }
                 }
                 if (visible) {
                     for (int a=0; a<4; ++a)
-                        for (int b=0; b<4; ++b)
-                            normal(a,b) = accumulated[a*4+b];
-                    const Math::CMatrix inverse = Math::CVecMat::Inv(normal);
-                    if (!inverse)
+                        for (int b=a; b<4; ++b)
+                            normal(b,a) = normal(a,b) = accumulated[a*4+b];
+                    if (!Math::LU_Decomp(normal,permutation))
                         return false;
+                    double diagonal[3];
+                    for (int column=0; column<3; ++column) {
+                        rightHandSide = 0.0;
+                        rightHandSide(column) = 1.0;
+                        Math::LU_BackSub(normal,permutation,rightHandSide);
+                        diagonal[column] = rightHandSide(column);
+                    }
                     // Preserve singular/negative trace behavior of the public API.
-                    result[index] = std::sqrt(inverse(0,0)+inverse(1,1)+inverse(2,2));
+                    result[index] = std::sqrt(diagonal[0]+diagonal[1]+diagonal[2]);
                 } else {
                     result[index] = 0.0;
                 }
             }
             return true;
         };
-        if (!RunPDOPTimeBlocks(grid.count,satellites.size(),block))
+        if (!RunPDOPTimeBlocks(grid.count,satellites.size(),block,std::move(twoBody)))
             return {};
         return result;
     } catch (const std::bad_alloc&) {

@@ -162,7 +162,14 @@ bool Math::LU_Decomp ( CMatrix& A, CVector& Indx )
     int     imax=0;
     int     i,j,k;
     double  aAmax, Sum, Dum;
-    CVector  V(nRow);
+    double smallScaling[4];
+    CVector largeScaling;
+    double* V = smallScaling;
+    if (nRow > 4)
+    {
+        largeScaling.Resize(nRow);
+        V = &largeScaling(0);
+    }
 
     // Loop over rows to get scaling information
 
@@ -183,7 +190,7 @@ bool Math::LU_Decomp ( CMatrix& A, CVector& Indx )
             cerr << "ERROR: Singular matrix A in LU_Decomp";
             return(false);
         };
-        V(i) = 1.0/aAmax;           // V stores the implicit scaling of each row
+        V[i] = 1.0/aAmax;           // V stores the implicit scaling of each row
     };
 
     // Loop over columns of Crout's method
@@ -221,7 +228,7 @@ bool Math::LU_Decomp ( CMatrix& A, CVector& Indx )
                 }
                 A(i,j) = Sum;
             };
-            Dum = V(i)*fabs(Sum);     // Figure of merit for the pivot
+            Dum = V[i]*fabs(Sum);     // Figure of merit for the pivot
             if (Dum >= aAmax)         // Is it better than the best so far ?
             {
                 imax  = i;
@@ -237,7 +244,7 @@ bool Math::LU_Decomp ( CMatrix& A, CVector& Indx )
                 A(imax,k) = A(j,k);
                 A(j,k) = Dum;
             }
-            V(imax) = V(j);           // Also interchange the scale factor
+            V[imax] = V[j];           // Also interchange the scale factor
         };
 
         Indx(j) = imax;

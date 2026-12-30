@@ -93,7 +93,7 @@ bool SatelliteToolKitDetail::PrepareGrid(const BJTime& start, const BJTime& end,
 
 bool SatelliteToolKitDetail::PrepareTwoBody(const Kepler& elements, double startMjd,
                                             double& beginSeconds,
-                                            std::unique_ptr<CKepler>& orbit)
+                                            std::vector<CKepler>& orbits)
 {
     CDate epoch = ToDate(elements.stEpoch);
     const double values[] = {elements.dA,elements.dE,elements.dI,
@@ -104,8 +104,8 @@ bool SatelliteToolKitDetail::PrepareTwoBody(const Kepler& elements, double start
         if (!std::isfinite(value))
             return false;
     beginSeconds = (startMjd-epoch.GetMJD())*DAYSEC;
-    orbit.reset(new CKepler(elements.dA,elements.dE,elements.dI,
-                            elements.dRAAN,elements.dMA,elements.dW));
+    orbits.emplace_back(elements.dA,elements.dE,elements.dI,
+                        elements.dRAAN,elements.dMA,elements.dW);
     return true;
 }
 
@@ -115,17 +115,17 @@ bool TwoBody(const BJTime& start, const BJTime& end, unsigned int step,
 {
     SatelliteToolKitDetail::MillisecondGrid grid;
     double beginSeconds;
-    std::unique_ptr<CKepler> orbit;
+    std::vector<CKepler> orbits;
     if (step > (std::numeric_limits<unsigned int>::max)()/1000 ||
         !SatelliteToolKitDetail::PrepareGrid(start,end,step*1000,grid) ||
-        !SatelliteToolKitDetail::PrepareTwoBody(elements,grid.startMjd,beginSeconds,orbit))
+        !SatelliteToolKitDetail::PrepareTwoBody(elements,grid.startMjd,beginSeconds,orbits))
     {
         output = SatellitePos{};
         return false;
     }
     return SampleOrbit(start,end,grid,output,
         [&](double mjd, double elapsed, CVector& j2000, CVector& ecf) {
-            j2000 = orbit->CalPV(beginSeconds+elapsed);
+            j2000 = orbits[0].CalPV(beginSeconds+elapsed);
             return j2000.Size() == 6 && CCoorSys::J20002ECF(mjd,j2000,ecf);
         });
 }

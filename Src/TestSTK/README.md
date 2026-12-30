@@ -20,7 +20,7 @@
 | `TestSTKd.exe` | 执行示例。用当前工作目录初始化数据，设置 WGS84，以北京时间 2022 年 1 月 2 日 15 时为二体示例历元，并输出轨道、时间、星历和坐标计算结果。初始化失败时会打印信息后继续，示例退出码不能单独证明数据加载成功。 |
 | `TestSTKd.exe --regression` | 直接调用 `RunRegressionTests`。运行不依赖外部文件的用例，再检查未加载 IERS 时的 UT1 回退，并用 `SKIP` 标明外部数据检查已跳过。 |
 | `TestSTKd.exe --regression <数据根目录>` | 在前述数值与跨模块用例之后加载 IERS 和 JPL 数据。传入路径无效或数据加载失败会使整组回归失败。 |
-| `TestSTKd.exe --benchmark [重复次数] [分钟数] [模式] [数据根目录] [--samples]` | 默认 `pdop`，5 次、240 分钟。重复次数为 1～100，分钟数为 1～1440。另可选 `mixed`、`visible`、`kepler`、`j2`。后两种模式不接受数据根目录。 |
+| `TestSTKd.exe --benchmark [重复次数] [分钟数或批数] [模式] [数据根目录] [--samples]` | 默认 `pdop`，5 次、240 分钟。重复次数为 1～100，分钟数或批数为 1～1440。仅 `pdop`、`mixed` 和 `visible` 可带数据根目录。各模式的输入和输出见下表。 |
 
 数据根目录是包含 `Data` 的目录。路径由 [InitSatelliteToolKit](../SatelliteToolKit/Src/SatelliteToolKit_Init.cpp) 拼接。
 
@@ -55,9 +55,13 @@
 
 并发用例将四个相隔多个星历记录的日期分给不同线程，对照串行计算的日月位置、IERS 修正和 NRLMSISE-00 密度，同时重载公报。`CloseSatelliteToolKit` 只关闭 JPL 星历。保留的单例指针在关闭后应返回空向量，重开后应能继续查询。
 
-## 轨道传播、PDOP 与可见时段的验证和计时
+## 基准模式与数值对照
 
-回归通过公开 `TwoBody` 和 `SGP4` 单点轨迹取得地固位置，用 `IsVisible` 筛选卫星并独立构造观测矩阵。分别检查纯二体与加载 IERS 后的混合星座，后者要求 UTC MJD 51544.5 有公报数据且至少一颗 TLE 卫星实际参与。独立计算的 PDOP 与 `CalPDOP` 的允许差为 `1e-10`。回归还逐点比较串行、并行和多次并发调用的输出，覆盖末步截断、无可见星、无效站点、工作任务失败及恢复。
+回归通过公开 `TwoBody` 和 `SGP4` 单点轨迹取得地固位置，用 `IsVisible` 筛选卫星并独立构造观测矩阵。分别检查纯二体与加载 IERS 后的混合星座，后者要求 UTC MJD 51544.5 有公报数据且至少一颗 TLE 卫星实际参与。将 TLE 插入二体序列中间，检查两种轨道交错时的传播顺序。正常几何下，完整求逆得到的 PDOP 与 `CalPDOP` 的允许差为 `1e-10`。回归还逐点比较串行、并行和多次并发调用的输出，覆盖末步截断、无可见星、无效站点、工作任务失败及恢复。
+
+稀疏几何另取 1 颗、3 颗可见星，连续检查三个时刻。用同一起止时间和步长生成 `TwoBody` 完整轨迹，再逐点构造观测矩阵并通过 `CVecMat::Inv` 计算参考值。不要把中间采样点重新构造成单独的日历起点。很小的历元舍入差异也可能使病态矩阵的结果从极大有限值变为 NaN。此用例对有限值使用绝对误差 `1e-10` 或相对误差 `1e-12` 中较大者，对非有限值核对类别和无穷大的符号。
+
+其他数值回归覆盖 3、4、5 阶 LU 换行与残差、全零行失败、赤道弧长与北京坐标偏移、椭圆和双曲线近点角、短周期正负修正及短输入六维全零返回。非零姿态的椭圆边界用公开 `Intersect` 按相同角步序逐点核对数量、顺序和经纬高。
 
 所有模式在计时前预热一次，逐轮检查长度、有限性和与预热结果的一致性。`median_ms` 为单轮耗时中位数。
 
@@ -71,6 +75,12 @@
 | `pdop` | 24 颗中圆轨道二体卫星。北京时间 2024 年 1 月 1 日 12 时开始，站点为西经 70°、北纬 40°、高程 0 米。每分钟一点，包含两端。校验和为整条 PDOP 序列之和。 |
 | `mixed` | 同一星座另加一颗由可见卫星根数生成的 TLE 卫星。时间、站点和校验和算法同上。要测量公报插值，应提供覆盖该时段的数据。 |
 | `visible` | 固定使用北京时间 2000 年 6 月 28 日 02:45～02:55，分钟参数只占位。分别调用 1° 椭圆和矩形视场的 TLE 过境查询，每种形状应得到一段约 4 秒的过境。校验和按序号加权，含两组 UTC 起止时刻、持续秒数和各四个足迹点的经纬高，共 30 个数。 |
+| `quat` | 每批设置四元数分量，读取一次旋转矩阵的 (0,1) 元素。保留此模式以便评估缓存改动。 |
+| `geo` | 每批输出正逆站心矩阵各一个元素、地表弧长和偏移后的经纬度，共 5 个数。 |
+| `anomaly` | 每批输出 64 组椭圆与双曲线平近点角之和，以及两种短周期修正各 6 个分量，共 13 个数。 |
+| `footprint` | 每批以非零姿态求椭圆边界，输出点数、经度总和与纬度总和，共 3 个数。 |
+
+最后四种模式把第二个数值参数解释为批数，`checksum` 为各批输出之和。矩阵元素和汇总值用于跨版本对照，边界点的逐项检查由回归用例负责。
 
 在 Windows 开发者命令提示符中，沿用[构建说明](../Readme.txt)的 `VM_OUT` 设置。以下命令用局部环境变量控制任务上限。
 
@@ -79,10 +89,16 @@ setlocal
 "%VM_OUT%\TestSTKd.exe" --benchmark 81 1440 kepler
 "%VM_OUT%\TestSTKd.exe" --benchmark 81 1440 j2
 "%VM_OUT%\TestSTKd.exe" --benchmark 1 1440 j2 --samples
+"%VM_OUT%\TestSTKd.exe" --benchmark 17 1440 quat
+"%VM_OUT%\TestSTKd.exe" --benchmark 17 1440 geo
+"%VM_OUT%\TestSTKd.exe" --benchmark 17 1440 anomaly
+"%VM_OUT%\TestSTKd.exe" --benchmark 17 8 footprint
 set "VERSIONMATH_THREADS=1"
 "%VM_OUT%\TestSTKd.exe" --benchmark 5 240
 set "VERSIONMATH_THREADS=4"
 "%VM_OUT%\TestSTKd.exe" --benchmark 5 240
+"%VM_OUT%\TestSTKd.exe" --benchmark 21 1440 pdop
+"%VM_OUT%\TestSTKd.exe" --benchmark 21 1440 mixed "%VM_ROOT%\..\Bin"
 "%VM_OUT%\TestSTKd.exe" --benchmark 31 240 mixed "%VM_ROOT%\..\Bin"
 "%VM_OUT%\TestSTKd.exe" --benchmark 61 10 visible "%VM_ROOT%\..\Bin"
 "%VM_OUT%\TestSTKd.exe" --benchmark 1 1440 mixed "%VM_ROOT%\..\Bin" --samples
@@ -91,10 +107,10 @@ endlocal
 
 在命令末尾添加 `--samples`，测试成功后会额外输出一行 `samples_values=`，用 17 位有效数字列出预热时取得的全部数值。这一行在计时完成后输出。跨版本对照应逐项比较，校验和可能掩盖正负抵消或个别采样点的偏差。
 
-比较不同版本时应保持构建模式、输入、轮数和外部数据状态一致。实际并行条件见 [SatelliteToolKit](../SatelliteToolKit/README.md)，本机对比结果见[开发与验证](../Readme.txt)。
+比较不同版本时应保持构建模式、输入、轮数和外部数据状态一致。复测四线程时，给两版设置相同的处理器亲和性，交替运行不同进程并记录每组 `median_ms`。每版取各组中位数再比较。用相同版本做一次对照，判断环境波动。实际并行条件见 [SatelliteToolKit](../SatelliteToolKit/README.md)，本机对比结果见[开发与验证](../Readme.txt)。
 
 ## 如何判读结果
 
 - 项目回归成功时输出 `PASS: TestSTK regression` 并返回 0。失败时查找 `FAIL:` 后的用例名，数值断言还会打印实际值、期望值和容差。要求完整数据验证时，还要确认没有外部数据的 `SKIP`。
-- `MathRegression` 会主动测试矩阵乘法维度不匹配、空矩阵拼接和拼接尺寸不匹配。当前这三类用例分别产生 3、2、6 条 `Incompatible shape` 诊断，同时检查返回结果为空。判断用例是否通过仍要查看断言和退出码。
+- `MathRegression` 会主动测试矩阵乘法维度不匹配、空矩阵拼接和拼接尺寸不匹配。当前这三类用例分别产生 3、2、6 条 `Incompatible shape` 诊断，同时检查返回结果为空。另有三个全零行用例会输出 `Singular matrix A in LU_Decomp`，并检查分解返回失败。判断用例是否通过仍要查看断言和退出码。
 - SOFA 官方测试独立运行。成功时输出 `t_sofa_c validation successful` 并返回 0。它不运行上述八组项目回归。

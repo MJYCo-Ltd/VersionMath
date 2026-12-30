@@ -5,7 +5,7 @@
 #include <Math/VecMat.h>
 #include <Satellite/Date.h>
 #include <Satellite/Kepler.h>
-#include <memory>
+#include <vector>
 #include <cstddef>
 #include <SatelliteToolKit/SatelliteToolKit_TypeDef.h>
 
@@ -22,7 +22,7 @@ struct MillisecondGrid {
 bool PrepareGrid(const BJTime& start, const BJTime& end, unsigned int stepMs,
                  MillisecondGrid& grid);
 bool PrepareTwoBody(const Kepler& elements, double startMjd, double& beginSeconds,
-                    std::unique_ptr<Satellite::CKepler>& orbit);
+                    std::vector<Satellite::CKepler>& orbits);
 
 inline Aerospace::CDate ToDate(const BJTime& value)
 {

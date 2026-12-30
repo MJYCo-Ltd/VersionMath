@@ -2,6 +2,19 @@
 #include <Math/MemPool.h>
 #include "GisMath_Common.h"
 
+namespace {
+int InverseGeodesic(double lon1, double lat1, double lon2, double lat2, double& distance,
+                    double* azimuth1, double* azimuth2)
+{
+    const auto& ellipsoid = CurrentEllipsoid();
+    geod_inverse(&ellipsoid, lat1 * DR2D, lon1 * DR2D,
+                 lat2 * DR2D, lon2 * DR2D, &distance, azimuth1, azimuth2);
+    if (azimuth1) *azimuth1 = iauAnp(*azimuth1 * DD2R);
+    if (azimuth2) *azimuth2 = iauAnp(*azimuth2 * DD2R);
+    return 0;
+}
+}
+
 /// 经纬度和xyz的转换
 bool GisLBH2XYZ(const geod_geodesic& ellipsoid, double dL, double dB, double dH, double &dX, double &dY, double &dZ)
 {
@@ -95,25 +108,15 @@ int  GisMath::CalBaiser(double dLon, double dLat, double dAzim, double dDist, do
 int GisMath::CalBaiserF(double dLon1, double dLat1, double dLon2, double dLat2, double &dAzim1, double &dAzim2, double &dDist)
 {
 
-    const auto& ellipsoid = CurrentEllipsoid();
-    dLon1 *= DR2D;
-    dLat1 *= DR2D;
-    dLon2 *= DR2D;
-    dLat2 *= DR2D;
-
-    geod_inverse(&ellipsoid,dLat1,dLon1,dLat2,dLon2,&dDist,&dAzim1,&dAzim2);
-
-    dAzim1 = iauAnp(dAzim1*DD2R);
-    dAzim2 = iauAnp(dAzim2*DD2R);
-
-    return(0);
+    return InverseGeodesic(dLon1, dLat1, dLon2, dLat2,
+                           dDist, &dAzim1, &dAzim2);
 }
 
 /// 计算两个地理坐标的弧长
 double GisMath::CalArcLen(double dLon1, double dLat1, double dLon2, double dLat2, GisMath::LENGTH_TYPE lenTYpe)
 {
-    double dAzim1,dAzim2,dDist;
-    CalBaiserF(dLon1,dLat1,dLon2,dLat2,dAzim1,dAzim2,dDist);
+    double dDist;
+    InverseGeodesic(dLon1, dLat1, dLon2, dLat2, dDist, nullptr, nullptr);
 
     switch (lenTYpe)
     {

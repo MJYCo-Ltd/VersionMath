@@ -145,7 +145,8 @@ void Short2(const CVector & MElem,double ZS[6],double & AS2)
     double C2u = 2.0*C1u*C1u-1.0;  // cos(2u)
     double SI = sin(M_i);          // sin(i)
     double S2 = SI * SI;           // sin(i)^2
-    ZS[0] = A2/M_a * ( (2.0/3.0-S2) * (RA3-pow(WE2,-1.5)) + S2*RA3*C2u );   // a的短周期项as
+    const double inverseWE3 = pow(WE2,-1.5);
+    ZS[0] = A2/M_a * ( (2.0/3.0-S2) * (RA3-inverseWE3) + S2*RA3*C2u );   // a的短周期项as
     //--ZS[0] END----------------------------------------------------
     double P = M_a * WE2;   // p = a(1-e^2)
     double P2 = P * P;      // p^2
@@ -206,10 +207,10 @@ void Short2(const CVector & MElem,double ZS[6],double & AS2)
     double AS21 = -2.0*(ZS[0]/M_a+A2P2*GE2*W23i)*ZS[0]-A2a*(SI*CI*RA3*(1.0-C2u))*ZS[1]
             -A2a*(RA4/GE2*(M_ksi*S1u-M_eta*C1u)*(1.0-1.5*S2*(1.0-C2u))+GE2*RA5*S2*S2u)*ZS[5]
             +A2a*(RA4*(1.0-1.5*S2*(1.0-C2u))*(C1u+F4e*(Wkc2*C1u-Wkc4*S1u))
-                  +RA3*S2*S2u*pow(WE2,-1.5)*(-F5e*M_eta-2.0*S1u-0.5*(M_ksi*S2u-M_eta*C2u)+0.5*F1e*M_ksi
+                  +RA3*S2*S2u*inverseWE3*(-F5e*M_eta-2.0*S1u-0.5*(M_ksi*S2u-M_eta*C2u)+0.5*F1e*M_ksi
                                              *(4.0*(M_ksi*S1u-M_eta*C1u)+Wkc3*S2u-2.0*Wkc4*C2u)))*ZS[3]
             +A2a*(RA4*(1.0-1.5*S2*(1.0-C2u))*(S1u+F4e*(Wkc1*S1u-Wkc4*C1u))
-                  +RA3*S2*S2u*pow(WE2,-1.5)*(F5e*M_ksi+2.0*C1u+0.5*(M_ksi*C2u+M_eta*S2u)-0.5*F1e*M_eta
+                  +RA3*S2*S2u*inverseWE3*(F5e*M_ksi+2.0*C1u+0.5*(M_ksi*C2u+M_eta*S2u)-0.5*F1e*M_eta
                                              *(4.0*(M_ksi*S1u-M_eta*C1u)+Wkc3*S2u-2.0*Wkc4*C2u)))*ZS[4];
     double AS22 = A2P2*A2P2*M_a*GE2*(W23i*W23i*((16.0+19.0*E2)/9.0+35.0*E4/(18.0*WE2)+2.0*GE2/9.0)
                                      +S2*(1.0+2.0*E2/3.0)+S4*(25.0*E2/24.0-5.0/6.0+35.0*E4/(16.0*WE2)

@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <Math/Sofa/sofa.h>
 #include <VersionMathCommon.h>
 #include <GisMath/GisMath.h>
 #include <SatelliteToolKit/SatelliteToolKit.h>
@@ -39,21 +40,28 @@ bool GroundCoordinate(const CVector& hit, Pos& result)
     return true;
 }
 
-}
-
-bool SatelliteToolKitDetail::GroundIntersection(const CVector& position, const CVector& direction, Pos& result)
+bool GroundIntersectionWithWorkspace(const CVector& position, const CVector& direction,
+                                     CVector& hit, Pos& result)
 {
     const double length = direction.Length();
     if (!(length > 0) || !std::isfinite(length))
         return false;
-    CVector hit(3);
     return GisMath::CalLineInterEarth(position,direction,hit) &&
            GroundCoordinate(hit,result);
 }
+}
 
-vector<Pos> Intersect(const PV& satPV,
+bool SatelliteToolKitDetail::GroundIntersection(const CVector& position, const CVector& direction, Pos& result)
+{
+    CVector hit(3);
+    return GroundIntersectionWithWorkspace(position,direction,hit,result);
+}
+
+namespace {
+template<class Direction>
+vector<Pos> IntersectRays(const PV& satPV,
                       const CMatrix& rotateMatrix,
-                      const vector<Pos>& vAngle)
+                      size_t count, Direction at)
 {
     vector<Pos> vResult;
 
@@ -61,18 +69,33 @@ vector<Pos> Intersect(const PV& satPV,
     CMatrix tmpMatrix;
     if (!IntersectionFrame(satPV,rotateMatrix,satGlobalPos,tmpMatrix))
         return vResult;
-    for (const Pos& one : vAngle)
+    double attitude[3][3], body[3][3];
+    for (int i=0; i<3; ++i) for (int j=0; j<3; ++j) {
+        attitude[i][j]=rotateMatrix(i,j); body[i][j]=tmpMatrix(i,j);
+    }
+    CVector direction(3), hit(3);
+    vResult.reserve(count);
+    for (size_t index=0; index<count; ++index)
     {
-        const CVector direction = CVector(one.dX,one.dY,one.dZ) * rotateMatrix * tmpMatrix;
+        const Pos one = at(index);
+        double input[3]={one.dX,one.dY,one.dZ}, intermediate[3], output[3];
+        iauTrxp(attitude,input,intermediate);
+        iauTrxp(body,intermediate,output);
+        direction.Set(output[0],output[1],output[2]);
         Pos tmpPos;
         // This interface represents one boundary: dropping a missed ray would bridge a gap.
-        if (!SatelliteToolKitDetail::GroundIntersection(satGlobalPos,direction,tmpPos))
+        if (!GroundIntersectionWithWorkspace(satGlobalPos,direction,hit,tmpPos))
             return vector<Pos>();
         vResult.push_back(tmpPos);
     }
     return(vResult);
 }
 
+}
+vector<Pos> Intersect(const PV& satPV, const CMatrix& rotation, const vector<Pos>& directions)
+{
+    return IntersectRays(satPV,rotation,directions.size(),[&](size_t i) { return directions[i]; });
+}
 /// 计算圆与地球相交的区域
 vector<Pos> IntersectCircle(const PV& satPV,
                             const Pos& satPRY,
@@ -100,18 +123,15 @@ vector<Pos> IntersectCircle(const PV& satPV,
     double dA = tan(dHAngle);
     double dB = tan(dVAngle);
 
-    vector<Pos> vAllCircle;
-    Pos tmpPos;
-    tmpPos.dZ = 1;
-
-    for(double dStart=0; dStart < D2PI; dStart += DD2R)
-    {
-        tmpPos.dX = dA*cos(dStart);
-        tmpPos.dY = dB*sin(dStart);
-        vAllCircle.push_back(tmpPos);
-    }
-
-    return(Intersect(satPV,rotateMatrix,vAllCircle));
+    static const vector<Pos> unitCircle = [] {
+        vector<Pos> points;
+        for (double angle=0; angle<D2PI; angle+=DD2R)
+            points.push_back(Pos{cos(angle),sin(angle),1});
+        return points;
+    }();
+    return IntersectRays(satPV,rotateMatrix,unitCircle.size(),[&](size_t i) {
+        return Pos{dA*unitCircle[i].dX,dB*unitCircle[i].dY,1};
+    });
 }
 
 
